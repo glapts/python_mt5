@@ -146,8 +146,25 @@ def _int_field(obj: Any, name: str, default: int = -1) -> int:
 
 
 def _sanitize_comment(prefix: str, signal_id: str) -> str:
+    """
+    Normaliza o comentário de ordem para o limite seguro da API Python do MetaTrader 5.
+    Na API oficial (`MetaTrader5` build 500+), comentários com >= 30 caracteres falham
+    localmente em `order_check`/`order_send` com `(-2, 'Invalid "comment" argument')`.
+    """
     clean = f"{prefix}:{signal_id}".replace(";", "_").replace("\n", "").replace("\r", "")
-    return clean[:31]
+    return clean[:28]
+
+
+def _client_last_error(client: Any, fallback: str = "") -> str:
+    fn = getattr(client, "last_error", None)
+    if callable(fn):
+        try:
+            err = fn()
+            if err:
+                return str(err)
+        except Exception:
+            pass
+    return fallback
 
 
 @dataclass
@@ -958,7 +975,7 @@ class MT5OrderRouter:
                 if chk_ok:
                     chk_note = f"OK({chk_code})"
                 else:
-                    chk_msg = str(_field(check_res, "comment", "") or self.provider.last_error)
+                    chk_msg = str(_field(check_res, "comment", "") or _client_last_error(client, self.provider.last_error))
                     chk_note = f"WARN({chk_code}:{chk_msg})"
                     if (not self._is_paper()) or self.config.paper_check_mode == "STRICT":
                         return self._audit(
@@ -1044,7 +1061,7 @@ class MT5OrderRouter:
             ticket_raw = _field(send_res, "order", None) if send_res is not None else None
             ticket = int(ticket_raw) if ticket_raw else None
             if send_res is None or snd_code not in (done_code, placed_code):
-                snd_msg = str(_field(send_res, "comment", "") or self.provider.last_error)
+                snd_msg = str(_field(send_res, "comment", "") or _client_last_error(client, self.provider.last_error))
                 return self._audit(
                     OrderDecision(
                         False, "REJECTED", f"ORDER_SEND_FAILED (retcode={snd_code}): {snd_msg}",
@@ -1313,7 +1330,7 @@ class MT5OrderRouter:
                 if chk_ok:
                     chk_note = f"OK({chk_code})"
                 else:
-                    chk_msg = str(_field(check_res, "comment", "") or self.provider.last_error)
+                    chk_msg = str(_field(check_res, "comment", "") or _client_last_error(client, self.provider.last_error))
                     chk_note = f"WARN({chk_code}:{chk_msg})"
                     if (not self._is_paper()) or self.config.paper_check_mode == "STRICT":
                         return self._audit(
@@ -1435,7 +1452,7 @@ class MT5OrderRouter:
             final_px = exec_px if exec_px > 0.0 else px
 
             if send_res is None or snd_code not in (done_code, placed_code):
-                snd_msg = str(_field(send_res, "comment", "") or self.provider.last_error)
+                snd_msg = str(_field(send_res, "comment", "") or _client_last_error(client, self.provider.last_error))
                 trace_txt = f" [{' ; '.join(attempts_log)}]" if len(attempts_log) > 1 else ""
                 return self._audit(
                     OrderDecision(

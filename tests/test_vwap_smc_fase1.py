@@ -612,7 +612,14 @@ class TestMarketOrderFastPathAndTelemetry(unittest.TestCase):
             self.assertEqual(client_demo.order_send_calls, 1)
             self.assertEqual(client_demo.last_request["action"], TRADE_ACTION_DEAL)
             self.assertEqual(client_demo.last_request["type"], ORDER_TYPE_SELL)
+            self.assertLessEqual(len(client_demo.last_request["comment"]), 28)
             self.assertIsNotNone(dec.latency_ms)
+
+            # Comentário de signal_id longo da Fase 1 deve ficar <= 28 chars (MT5 rejeita >= 30)
+            from feeds.mt5_order_router import _sanitize_comment
+            long_cm = _sanitize_comment("PYMT5_SG", "F1_TEND_SELL_0935_015FF6")
+            self.assertLessEqual(len(long_cm), 28)
+            self.assertEqual(long_cm, "PYMT5_SG:F1_TEND_SELL_0935_0")
 
             # 2. Conta REAL em modo DEMO_ONLY continua bloqueada fail-closed
             client_real = _FakeMT5MarketClient(trade_mode=ACCOUNT_TRADE_MODE_REAL, server="BancoBTGPactual-PRD")
