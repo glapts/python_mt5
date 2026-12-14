@@ -15,7 +15,7 @@ echo   - Profit RTD   : MODO SOMBRA (VETO=False / EXTENDER=False)
 echo   - Telemetria   : data\fase1_vwap_smc_sinais.csv e .jsonl
 echo ===============================================================================
 echo.
-"%PY%" -u run_auto_demo_mt5.py --mode DEMO_ONLY --symbol WIN --contracts 1 --fase1 --rtd-shadow
+"%PY%" -u run_auto_demo_mt5.py --mode DEMO_ONLY --symbol WIN --contracts 5 --fase1 --rtd-shadow
 
 echo.
 echo [FASE 1 ENCERRADA] Para gerar o relatorio pos-pregao, execute:
