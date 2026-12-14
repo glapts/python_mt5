@@ -305,6 +305,18 @@ class InstitutionalPlayerWindow:
             if self._last_neg is None or neg > self._last_neg:
                 self._last_neg = neg
                 is_new_trade = True
+            elif neg < self._last_neg:
+                # Reset de contador NEG na abertura do novo pregão (ex.: pregão anterior -> 1 às 09:00)
+                logger.info(
+                    "[PROFIT RTD] Reset de contador NEG detectado (%d -> %d)",
+                    self._last_neg,
+                    neg,
+                )
+                self._last_neg = neg
+                is_new_trade = True
+        elif neg == 0 and self._last_neg is not None and self._last_neg > 0:
+            # Profit zerou o contador na transição para o novo pregão
+            self._last_neg = 0
         else:
             sig = (self._last_ult, self._last_qul, self._last_acp, self._last_avd)
             if sig != self._last_sig and any(x for x in sig):
@@ -527,99 +539,112 @@ def _rtd_com_worker_loop(
 
     try:
         import ctypes
+        from ctypes.wintypes import MSG, VARIANT_BOOL
         import comtypes
         import comtypes.automation
         import comtypes.client
-        from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
+        from comtypes import COMMETHOD, GUID, HRESULT, dispid
     except ImportError as exc:
         publish(RtdSnapshot(rtd_status="OFFLINE", error_message=f"comtypes ausente: {exc}"))
         return
 
-    class IRTDUpdateEvent(IUnknown):
-        _iid_ = GUID("{A43788C1-D91B-11D3-8F39-00C04F3651B8}")
-        _methods_ = [
-            COMMETHOD([], HRESULT, "UpdateNotify"),
-            COMMETHOD(["propget"], HRESULT, "HeartbeatInterval", (["out", "retval"], ctypes.POINTER(ctypes.c_long), "pl")),
-            COMMETHOD(["propput"], HRESULT, "HeartbeatInterval", (["in"], ctypes.c_long, "pl")),
-            COMMETHOD([], HRESULT, "Disconnect"),
-        ]
+    def _load_rtd_interfaces() -> Tuple[Any, Any]:
+        """
+        Carrega `IRtdServer` e `IRTDUpdateEvent` da TypeLib registrada pelo Profit
+        (`RTDTrading`, dual/IDispatch) com fallback manual compatível com `IDispatch`.
+        """
+        try:
+            rtd_mod = comtypes.client.GetModule(("{EFCFBDCA-78A5-450B-8228-346C4F44D5B8}", 1, 0))
+            return rtd_mod.IRtdServer, rtd_mod.IRTDUpdateEvent
+        except Exception:
+            pass
 
-    class IRtdServer(IUnknown):
-        _iid_ = GUID("{EC0E6191-DB51-11D3-8F3E-00C04F3651B8}")
-        _methods_ = [
-            COMMETHOD(
-                [],
-                HRESULT,
-                "ServerStart",
-                (["in"], ctypes.POINTER(IRTDUpdateEvent), "CallbackObject"),
-                (["out", "retval"], ctypes.POINTER(ctypes.c_long), "pfResult"),
-            ),
-            COMMETHOD(
-                [],
-                HRESULT,
-                "ConnectData",
-                (["in"], ctypes.c_long, "TopicID"),
-                (["in"], ctypes.POINTER(comtypes.automation.VARIANT), "Strings"),
-                (["in", "out"], ctypes.POINTER(ctypes.c_bool), "GetNewValues"),
-                (["out", "retval"], ctypes.POINTER(comtypes.automation.VARIANT), "pvarOut"),
-            ),
-            COMMETHOD(
-                [],
-                HRESULT,
-                "RefreshData",
-                (["in", "out"], ctypes.POINTER(ctypes.c_long), "TopicCount"),
-                (["out", "retval"], ctypes.POINTER(comtypes.automation.VARIANT), "parrayOut"),
-            ),
-            COMMETHOD([], HRESULT, "DisconnectData", (["in"], ctypes.c_long, "TopicID")),
-            COMMETHOD([], HRESULT, "Heartbeat", (["out", "retval"], ctypes.POINTER(ctypes.c_long), "pfResult")),
-            COMMETHOD([], HRESULT, "ServerTerminate"),
-        ]
+        class _FallbackIRTDUpdateEvent(comtypes.automation.IDispatch):
+            _case_insensitive_ = True
+            _iid_ = GUID("{A43788C1-D91B-11D3-8F39-00C04F3651B8}")
+            _idlflags_ = ["dual", "oleautomation"]
+            _methods_ = [
+                COMMETHOD([dispid(10)], HRESULT, "UpdateNotify"),
+                COMMETHOD(
+                    [dispid(11), "propget"],
+                    HRESULT,
+                    "HeartbeatInterval",
+                    (["out", "retval"], ctypes.POINTER(ctypes.c_int), "Value"),
+                ),
+                COMMETHOD(
+                    [dispid(11), "propput"],
+                    HRESULT,
+                    "HeartbeatInterval",
+                    (["in"], ctypes.c_int, "Value"),
+                ),
+                COMMETHOD([dispid(12)], HRESULT, "Disconnect"),
+            ]
 
-    class _UpdateCallback(comtypes.COMObject):
-        _com_interfaces_ = [IRTDUpdateEvent]
+        class _FallbackIRtdServer(comtypes.automation.IDispatch):
+            _case_insensitive_ = True
+            _iid_ = GUID("{EC0E6191-DB51-11D3-8F3E-00C04F3651B8}")
+            _idlflags_ = ["dual", "oleautomation"]
+            _methods_ = [
+                COMMETHOD(
+                    [dispid(10)],
+                    HRESULT,
+                    "ServerStart",
+                    (["in"], ctypes.POINTER(_FallbackIRTDUpdateEvent), "CallbackObject"),
+                    (["out", "retval"], ctypes.POINTER(ctypes.c_int), "Result"),
+                ),
+                COMMETHOD(
+                    [dispid(11)],
+                    HRESULT,
+                    "ConnectData",
+                    (["in"], ctypes.c_int, "TopicID"),
+                    (["in"], ctypes.POINTER(comtypes.automation._midlSAFEARRAY(comtypes.automation.VARIANT)), "Strings"),
+                    (["in", "out"], ctypes.POINTER(VARIANT_BOOL), "GetNewValues"),
+                    (["out", "retval"], ctypes.POINTER(comtypes.automation.VARIANT), "Result"),
+                ),
+                COMMETHOD(
+                    [dispid(12)],
+                    HRESULT,
+                    "RefreshData",
+                    (["in", "out"], ctypes.POINTER(ctypes.c_int), "TopicCount"),
+                    (["out", "retval"], ctypes.POINTER(comtypes.automation._midlSAFEARRAY(comtypes.automation.VARIANT)), "Result"),
+                ),
+                COMMETHOD([dispid(13)], HRESULT, "DisconnectData", (["in"], ctypes.c_int, "TopicID")),
+                COMMETHOD(
+                    [dispid(14)],
+                    HRESULT,
+                    "Heartbeat",
+                    (["out", "retval"], ctypes.POINTER(ctypes.c_int), "Result"),
+                ),
+                COMMETHOD([dispid(15)], HRESULT, "ServerTerminate"),
+            ]
 
-        def __init__(self) -> None:
-            super().__init__()
-            self._interval = 1000
-            self.notified = False
-            self.disconnected = False
+        return _FallbackIRtdServer, _FallbackIRTDUpdateEvent
 
-        def IRTDUpdateEvent_UpdateNotify(self) -> int:
-            self.notified = True
-            return 0
-
-        def IRTDUpdateEvent__get_HeartbeatInterval(self) -> int:
-            return self._interval
-
-        def IRTDUpdateEvent__set_HeartbeatInterval(self, val: int) -> int:
-            self._interval = int(val)
-            return 0
-
-        def IRTDUpdateEvent_Disconnect(self) -> int:
-            self.disconnected = True
-            return 0
-
-    def _make_topic_variant(topic_ticker: str, attr: str) -> Any:
-        # Profit RTD espera SAFEARRAY de 2 strings: [ticker_topic, atributo]
-        arr_type = comtypes.automation._midlSAFEARRAY(comtypes.automation.VARIANT)
-        v1 = comtypes.automation.VARIANT(topic_ticker)
-        v2 = comtypes.automation.VARIANT(attr)
-        sa = arr_type.from_param([v1, v2])
-        var = comtypes.automation.VARIANT()
-        var.value = sa
-        return var
+    def _pump_sta_messages(max_messages: int = 64) -> None:
+        """Processa mensagens STA pendentes para receber `UpdateNotify`/`Disconnect` sem travar."""
+        try:
+            user32 = ctypes.windll.user32
+            msg = MSG()
+            for _ in range(max_messages):
+                if user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+                    user32.TranslateMessage(ctypes.byref(msg))
+                    user32.DispatchMessageW(ctypes.byref(msg))
+                else:
+                    break
+        except Exception:
+            pass
 
     com_initialized = False
     server = None
+    server_started = False
     connected_topics: Dict[int, str] = {}
 
     def _connect_com_topic(srv: Any, topic_name: str, tid_base: int, target_fields: Dict[str, Any]) -> Dict[int, str]:
         mapping: Dict[int, str] = {}
         for tid, attr in enumerate(RTD_ATTRIBUTES, start=tid_base):
-            get_new = ctypes.c_bool(True)
             try:
-                t_var = _make_topic_variant(topic_name, attr)
-                val = srv.ConnectData(tid, ctypes.byref(t_var), ctypes.byref(get_new))
+                res = srv.ConnectData(tid, [topic_name, attr], VARIANT_BOOL(-1))
+                val = res[1] if (isinstance(res, (tuple, list)) and len(res) == 2) else res
                 mapping[tid] = attr
                 if val is not None:
                     target_fields[attr] = val
@@ -631,6 +656,32 @@ def _rtd_com_worker_loop(
         comtypes.CoInitialize()
         com_initialized = True
 
+        IRtdServer, IRTDUpdateEvent = _load_rtd_interfaces()
+
+        class _UpdateCallback(comtypes.COMObject):
+            _com_interfaces_ = [IRTDUpdateEvent]
+
+            def __init__(self) -> None:
+                super().__init__()
+                self._interval = 1000
+                self.notified = False
+                self.disconnected = False
+
+            def IRTDUpdateEvent_UpdateNotify(self) -> int:
+                self.notified = True
+                return 0
+
+            def IRTDUpdateEvent__get_HeartbeatInterval(self) -> int:
+                return self._interval
+
+            def IRTDUpdateEvent__set_HeartbeatInterval(self, val: int) -> int:
+                self._interval = int(val)
+                return 0
+
+            def IRTDUpdateEvent_Disconnect(self) -> int:
+                self.disconnected = True
+                return 0
+
         primary_topic = (
             f"{clean_symbol}{topic_suffix}"
             if (topic_suffix and not clean_symbol.endswith(topic_suffix))
@@ -641,15 +692,20 @@ def _rtd_com_worker_loop(
         fallback_attempted = (active_topic == clean_symbol)
         topic_confirmed = False
 
-        raw_obj = comtypes.client.CreateObject(prog_id)
-        server = raw_obj.QueryInterface(IRtdServer)
+        server = comtypes.client.CreateObject(prog_id, interface=IRtdServer)
         cb = _UpdateCallback()
         cb_ptr = cb.QueryInterface(IRTDUpdateEvent)
 
         start_res = server.ServerStart(cb_ptr)
         if start_res <= 0:
-            publish(RtdSnapshot(rtd_status="OFFLINE", error_message=f"ServerStart retornou {start_res}"))
+            publish(
+                RtdSnapshot(
+                    rtd_status="OFFLINE",
+                    error_message=f"ServerStart retornou {start_res} (verifique se RTD está ativo no Profit)",
+                )
+            )
             return
+        server_started = True
 
         current_fields: Dict[str, Any] = {}
         connected_topics = _connect_com_topic(server, active_topic, 1, current_fields)
@@ -668,13 +724,21 @@ def _rtd_com_worker_loop(
 
         while not stop_event.is_set():
             try:
-                topic_count = ctypes.c_long(0)
-                data = server.RefreshData(ctypes.byref(topic_count))
+                _pump_sta_messages()
+                refresh_res = server.RefreshData(0)
+                if isinstance(refresh_res, (tuple, list)) and len(refresh_res) == 2:
+                    topic_count_val, data = refresh_res
+                else:
+                    topic_count_val, data = 0, None
                 updated = False
-                if data is not None and topic_count.value > 0:
+                if data is not None and topic_count_val and int(topic_count_val) > 0:
                     # RefreshData retorna matriz 2 x N: linha 0 = TopicIDs, linha 1 = Valores
                     try:
                         ids_row, vals_row = data[0], data[1]
+                        if not isinstance(ids_row, (tuple, list)):
+                            ids_row = (ids_row,)
+                        if not isinstance(vals_row, (tuple, list)):
+                            vals_row = (vals_row,)
                         for tid, val in zip(ids_row, vals_row):
                             attr_name = connected_topics.get(int(tid))
                             if attr_name:
@@ -739,10 +803,11 @@ def _rtd_com_worker_loop(
                     server.DisconnectData(tid)
                 except Exception:
                     pass
-            try:
-                server.ServerTerminate()
-            except Exception:
-                pass
+            if server_started:
+                try:
+                    server.ServerTerminate()
+                except Exception:
+                    pass
         if com_initialized:
             try:
                 comtypes.CoUninitialize()

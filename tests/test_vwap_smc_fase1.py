@@ -560,6 +560,14 @@ class TestProfitRtdShadow(unittest.TestCase):
         self.assertEqual(s2.rtd_inst_saldo_30s, 20.0)  # +50 - 30
         self.assertIn("Goldman:1S", s2.rtd_players_ativos)
 
+        # Reset de pregão (ex.: NEG do pregão anterior 1002 -> 1 na abertura às 09:00) deve voltar a contabilizar!
+        s3 = win.ingest_fields({"ULT": 175010, "QUL": 25, "ACP": "238", "AVD": "Clear", "NEG": 1}, now_epoch=base + 22.0)
+        self.assertEqual(s3.neg, 1)
+        self.assertEqual(s3.rtd_inst_saldo_15s, -5.0)  # -30 + 25
+        # Duplicata do NEG=1 continua deduplicada
+        s3_dup = win.ingest_fields({"ULT": 175010, "QUL": 25, "ACP": "238", "AVD": "Clear", "NEG": 1}, now_epoch=base + 23.0)
+        self.assertEqual(s3_dup.rtd_inst_saldo_15s, -5.0)
+
     def test_collector_offline_never_blocks(self):
         col = ProfitRtdCollector("WINZ26", enabled=False)
         t0 = time.perf_counter()

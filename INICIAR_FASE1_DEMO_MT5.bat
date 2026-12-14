@@ -7,7 +7,7 @@ set "PY=python"
 if exist "%PROJECT_DIR%\.venv\Scripts\python.exe" set "PY=%PROJECT_DIR%\.venv\Scripts\python.exe"
 
 echo ===============================================================================
-echo   PYTHON_MT5 — FASE 1: VWAP/SMC + SHADOW LIMIT 2M + PROFIT RTD SHADOW
+echo   PYTHON_MT5 - FASE 1: VWAP/SMC + SHADOW LIMIT 2M + PROFIT RTD SHADOW
 echo   - Trava Fisica : DEMO_ONLY (bloqueia na hora se detectar conta REAL/PRD)
 echo   - Payoff       : Alvo +175 pts / Stop tecnico 60-150 pts (Buffer +20 pts)
 echo   - Janela DEMO  : 09:03-17:00 BRT (sem desligamento precoce / zeragem 17:55)
