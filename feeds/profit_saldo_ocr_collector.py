@@ -81,6 +81,7 @@ OCR_PLAYER_ALIASES: Dict[str, Tuple[str, ...]] = {
         "I JBS",
         "IJBS",
         "JBS",
+        "BS",
     ),
     "Morgan": (
         "MORGAN",
@@ -148,7 +149,9 @@ while ($true) {
                         })
                     }
                 }
-                $payload = @{ ok = $true; words = $words } | ConvertTo-Json -Compress -Depth 4
+                $ang = 0.0
+                if ($null -ne $res.TextAngle) { $ang = [double]$res.TextAngle }
+                $payload = @{ ok = $true; angle = $ang; words = $words } | ConvertTo-Json -Compress -Depth 4
                 [Console]::Out.WriteLine($payload)
                 [Console]::Out.Flush()
             } finally {
@@ -670,17 +673,82 @@ def _find_profit_saldo_grid_hwnd() -> Optional[Tuple[int, Tuple[int, int, int, i
     return None
 
 
-def _capture_hwnd_halftone_bmp(
+def parse_two_strip_saldo_ocr(
+    left_words: Sequence[Dict[str, Any]],
+    right_words: Sequence[Dict[str, Any]],
+    *,
+    players: Sequence[str] = DEFAULT_RTD_PLAYERS,
+    row_y_tolerance: int = 18,
+) -> Dict[str, int]:
+    """
+    Combina as palavras da faixa esquerda (`Corretora`) com a faixa direita (`Vol. Qtd`)
+    pela coordenada Y exata da linha. Elimina o viés de rotação (`TextAngle`) do WinRT OCR
+    em tabelas largas com grande espaço vazio entre colunas e evita corte do último dígito.
+    """
+    if not left_words or not right_words:
+        return {}
+
+    def _group_rows(words: Sequence[Dict[str, Any]]) -> List[Tuple[float, List[Dict[str, Any]]]]:
+        sorted_w = sorted(words, key=lambda it: (int(it.get("y", 0)), int(it.get("x", 0))))
+        grouped: List[Tuple[float, List[Dict[str, Any]]]] = []
+        for wd in sorted_w:
+            cy = float(wd.get("y", 0)) + float(wd.get("h", 0)) * 0.5
+            if grouped and abs(cy - grouped[-1][0]) <= row_y_tolerance:
+                grouped[-1][1].append(wd)
+                avg_y = sum(float(x.get("y", 0)) + float(x.get("h", 0)) * 0.5 for x in grouped[-1][1]) / len(grouped[-1][1])
+                grouped[-1] = (avg_y, grouped[-1][1])
+            else:
+                grouped.append((cy, [wd]))
+        return grouped
+
+    l_rows = _group_rows(left_words)
+    r_rows = _group_rows(right_words)
+    if not l_rows or not r_rows:
+        return {}
+
+    # Ignora a linha de cabeçalho ("Corretora" / "Vol. Qtd") no topo
+    min_ly = l_rows[0][0]
+    header_cutoff = min_ly + row_y_tolerance * 1.2
+
+    result: Dict[str, int] = {}
+    for ly, l_words in l_rows:
+        if ly <= header_cutoff:
+            continue
+        l_sorted = sorted(l_words, key=lambda it: int(it.get("x", 0)))
+        name_txt = " ".join(str(it.get("t", "")) for it in l_sorted)
+        player = match_ocr_player(name_txt, enabled_players=players)
+        if player is None:
+            continue
+
+        best_r = min(r_rows, key=lambda rr: abs(rr[0] - ly), default=None)
+        if best_r is None or abs(best_r[0] - ly) > row_y_tolerance:
+            continue
+
+        r_sorted = sorted(best_r[1], key=lambda it: int(it.get("x", 0)))
+        r_tokens = [str(it.get("t", "")).strip() for it in r_sorted]
+        joined = "".join(t for t in r_tokens if re.search(r"[\d+-]", t))
+        val = parse_ptbr_signed_int(joined, allow_comma_thousands=True)
+        if val is None:
+            for tok in reversed(r_tokens):
+                v = parse_ptbr_signed_int(tok, allow_comma_thousands=True)
+                if v is not None:
+                    val = v
+                    break
+        if val is not None:
+            result[player] = val
+
+    return result
+
+
+def _capture_hwnd_halftone_bgr(
     hwnd: int,
     rect: Tuple[int, int, int, int],
     scale: int,
-    bmp_path: Path,
-) -> Optional[Tuple[int, int]]:
+) -> Optional[np.ndarray]:
     """
     Captura o HWND via `PrintWindow(..., PW_RENDERFULLCONTENT=2)` + `StretchBlt(HALFTONE)`
-    em RGB nativo (preservando ClearType do Windows para acurácia 6/6 no `Windows.Media.Ocr`)
-    e grava BMP 24-bit diretamente sem roubar foco, sem mover mouse e sem tocar no Clipboard.
-    Retorna `(scaled_width, scaled_height)` ou `None`.
+    em RGB nativo (preservando ClearType do Windows) sem roubar foco nem tocar no Clipboard.
+    Retorna array BGR `(sh, sw, 3)` uint8 ou `None`.
     """
     left, top, w, h = rect
     if w <= 0 or h <= 0:
@@ -733,11 +801,8 @@ def _capture_hwnd_halftone_bmp(
         if lines <= 0:
             return None
 
-        img_bytes = buf.raw
-        hdr = struct.pack("<2sIHHI", b"BM", 54 + len(img_bytes), 0, 0, 54)
-        dib = struct.pack("<IiiHHIIiiII", 40, sw, -sh, 1, 24, 0, len(img_bytes), 0, 0, 0, 0)
-        bmp_path.write_bytes(hdr + dib + img_bytes)
-        return sw, sh
+        arr = np.frombuffer(buf.raw, dtype=np.uint8).reshape((sh, stride))
+        return arr[:, : sw * 3].reshape((sh, sw, 3)).copy()
     finally:
         gdi32.SelectObject(hdc_src, old_src)
         gdi32.DeleteObject(hbmp_src)
@@ -843,7 +908,7 @@ class ProfitSaldoOcrCollector:
         poll_interval_ms: int = 1000,
         window_short_sec: float = 15.0,
         window_long_sec: float = 30.0,
-        stale_timeout_sec: float = 8.0,
+        stale_timeout_sec: float = 12.0,
         scale: int = 3,
     ):
         self.enabled = bool(enabled) and (os.name == "nt")
@@ -851,7 +916,7 @@ class ProfitSaldoOcrCollector:
         self.poll_interval_ms = max(400, int(poll_interval_ms))
         self.window_short_sec = float(window_short_sec)
         self.window_long_sec = float(window_long_sec)
-        self.stale_timeout_sec = max(3.0, float(stale_timeout_sec))
+        self.stale_timeout_sec = max(5.0, float(stale_timeout_sec))
         self.scale = max(2, min(4, int(scale)))
 
         self._window = PlayerSaldoWindow(
@@ -863,9 +928,11 @@ class ProfitSaldoOcrCollector:
         self._running = False
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
-        self._bmp_paths = (
-            Path(tempfile.gettempdir()) / f"profit_saldo_ocr_{os.getpid()}_a.bmp",
-            Path(tempfile.gettempdir()) / f"profit_saldo_ocr_{os.getpid()}_b.bmp",
+        tmp_dir = Path(tempfile.gettempdir())
+        pid = os.getpid()
+        self._bmp_pairs = (
+            (tmp_dir / f"profit_saldo_ocr_{pid}_l0.bmp", tmp_dir / f"profit_saldo_ocr_{pid}_r0.bmp"),
+            (tmp_dir / f"profit_saldo_ocr_{pid}_l1.bmp", tmp_dir / f"profit_saldo_ocr_{pid}_r1.bmp"),
         )
         self._bmp_idx = 0
 
@@ -905,10 +972,8 @@ class ProfitSaldoOcrCollector:
 
                 hwnd, rect = cached_target
                 try:
-                    bmp_path = self._bmp_paths[self._bmp_idx % 2]
-                    self._bmp_idx += 1
-                    dims = _capture_hwnd_halftone_bmp(hwnd, rect, self.scale, bmp_path)
-                    if dims is None:
+                    arr = _capture_hwnd_halftone_bgr(hwnd, rect, self.scale)
+                    if arr is None or arr.size == 0:
                         cached_target = None
                         self._latest_snapshot = RtdSnapshot(
                             rtd_status="OFFLINE",
@@ -916,24 +981,37 @@ class ProfitSaldoOcrCollector:
                         )
                         self._stop_event.wait(poll_sec)
                         continue
-                    sw, _sh = dims
-                    words = ocr.recognize_bmp(bmp_path)
-                    if words is None:
+
+                    sh, sw, _ = arr.shape
+                    # Recorte em 2 faixas estreitas (Corretora à esquerda + Vol. Qtd à direita com margem):
+                    # elimina rotação espúria (TextAngle ~2.4°) e corte do último dígito à direita.
+                    pad = np.full((sh, 20 * self.scale, 3), 38, dtype=np.uint8)
+                    left_crop = np.concatenate([pad, arr[:, : max(120, int(sw * 0.48)), :], pad], axis=1)
+                    right_start = max(int(sw * 0.55), sw - 105 * self.scale)
+                    right_crop = np.concatenate([pad, arr[:, right_start:, :], pad], axis=1)
+
+                    left_bmp, right_bmp = self._bmp_pairs[self._bmp_idx % 2]
+                    self._bmp_idx += 1
+                    _write_bgr_bmp(left_bmp, left_crop)
+                    _write_bgr_bmp(right_bmp, right_crop)
+
+                    left_words = ocr.recognize_bmp(left_bmp)
+                    right_words = ocr.recognize_bmp(right_bmp)
+                    if left_words is None or right_words is None:
                         self._latest_snapshot = RtdSnapshot(
                             rtd_status="OFFLINE",
                             error_message="WinRT OCR indisponível",
                         )
                     else:
-                        balances = parse_saldo_ocr_words(
-                            words,
-                            image_width=sw,
+                        balances = parse_two_strip_saldo_ocr(
+                            left_words,
+                            right_words,
                             players=self.players,
                             row_y_tolerance=int(6 * self.scale),
                         )
                         if balances:
                             self._latest_snapshot = self._window.ingest_balances(balances)
                         else:
-                            # Nenhum player reconhecido neste frame -> força redescoberta no próximo ciclo
                             cached_target = None
                             if self._latest_snapshot.rtd_status != "ONLINE":
                                 self._latest_snapshot = RtdSnapshot(
@@ -949,11 +1027,12 @@ class ProfitSaldoOcrCollector:
                 self._stop_event.wait(poll_sec)
         finally:
             ocr.stop()
-            for bp in self._bmp_paths:
-                try:
-                    bp.unlink(missing_ok=True)
-                except Exception:
-                    pass
+            for pair in self._bmp_pairs:
+                for bp in pair:
+                    try:
+                        bp.unlink(missing_ok=True)
+                    except Exception:
+                        pass
 
     def get_snapshot(self, now_epoch: Optional[float] = None) -> RtdSnapshot:
         """Leitura O(1) não-bloqueante em RAM. Nunca espera OCR nem Profit."""
