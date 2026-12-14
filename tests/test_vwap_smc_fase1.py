@@ -683,6 +683,48 @@ class TestProfitRtdShadow(unittest.TestCase):
         self.assertEqual(s2.rtd_inst_saldo_15s, 40.0)
         self.assertEqual(s2.rtd_inst_saldo_30s, -60.0)
 
+    def test_profit_saldo_ocr_resilience_transient_errors_and_ring_buffer(self):
+        from unittest.mock import patch
+        import numpy as np
+        from feeds.profit_saldo_ocr_collector import ProfitSaldoOcrCollector
+
+        c = ProfitSaldoOcrCollector(enabled=True, stale_timeout_sec=12.0)
+        c.enabled = True  # permite testar lógica pura independentemente do SO
+        self.assertEqual(len(c._bmp_pairs), 8)
+
+        # 1. Falha transitória única NÃO deve derrubar snapshot ONLINE válido para OFFLINE
+        t0 = 4_000_000.0
+        c._latest_snapshot = c._window.ingest_balances({"Goldman": -34000, "UBS": 10000}, now_epoch=t0)
+        self.assertEqual(c.get_snapshot(now_epoch=t0 + 1.0).rtd_status, "ONLINE")
+
+        for _ in range(4):
+            c._record_transient_failure("PermissionError transitório", threshold=5)
+        self.assertEqual(c.get_snapshot(now_epoch=t0 + 2.0).rtd_status, "ONLINE")
+        self.assertEqual(c.get_snapshot(now_epoch=t0 + 2.0).flow_source, "SALDO_OCR")
+
+        # Após 5ª falha consecutiva deve cair para OFFLINE (permitindo fallback RTD)
+        c._record_transient_failure("Falha persistente", threshold=5)
+        self.assertEqual(c.get_snapshot(now_epoch=t0 + 3.0).rtd_status, "OFFLINE")
+
+        # 2. Ring buffer deve pular slot bloqueado (PermissionError) e gravar no próximo slot livre
+        img = np.zeros((4, 4, 3), dtype=np.uint8)
+        calls = {"n": 0}
+        real_write = __import__("feeds.profit_saldo_ocr_collector", fromlist=["_write_bgr_bmp"])._write_bgr_bmp
+
+        def flaky_write(path, arr):
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                raise PermissionError("Arquivo temporariamente bloqueado")
+            return real_write(path, arr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            c._bmp_pairs = tuple((tmp_p / f"l{i}.bmp", tmp_p / f"r{i}.bmp") for i in range(8))
+            with patch("feeds.profit_saldo_ocr_collector._write_bgr_bmp", side_effect=flaky_write):
+                lp, rp = c._write_bmp_pair_resilient(img, img)
+            self.assertTrue(lp.exists() and rp.exists())
+            self.assertGreaterEqual(calls["n"], 4)
+
 
 class TestMarketOrderFastPathAndTelemetry(unittest.TestCase):
     def test_place_market_order_demo_fast_path_skips_order_check_and_blocks_real(self):

@@ -110,7 +110,6 @@ function Await($WinRtTask, $ResultType) {
     $netTask.Wait(-1) | Out-Null
     $netTask.Result
 }
-[Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime] | Out-Null
 [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null
 [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null
 [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
@@ -129,36 +128,41 @@ while ($true) {
     $path = $path.Trim()
     if ($path -eq '' -or $path -eq '__EXIT__') { break }
     try {
-        $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
-        $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+        $bytes = [System.IO.File]::ReadAllBytes($path)
+        $ms = New-Object System.IO.MemoryStream(,$bytes)
         try {
-            $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-            $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+            $ras = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($ms)
             try {
-                $res = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-                $words = New-Object System.Collections.Generic.List[object]
-                foreach ($line in $res.Lines) {
-                    foreach ($w in $line.Words) {
-                        $r = $w.BoundingRect
-                        $words.Add(@{
-                            t = $w.Text
-                            x = [int][math]::Round([double]$r.X)
-                            y = [int][math]::Round([double]$r.Y)
-                            w = [int][math]::Round([double]$r.Width)
-                            h = [int][math]::Round([double]$r.Height)
-                        })
+                $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+                $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+                try {
+                    $res = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+                    $words = New-Object System.Collections.Generic.List[object]
+                    foreach ($line in $res.Lines) {
+                        foreach ($w in $line.Words) {
+                            $r = $w.BoundingRect
+                            $words.Add(@{
+                                t = $w.Text
+                                x = [int][math]::Round([double]$r.X)
+                                y = [int][math]::Round([double]$r.Y)
+                                w = [int][math]::Round([double]$r.Width)
+                                h = [int][math]::Round([double]$r.Height)
+                            })
+                        }
                     }
+                    $ang = 0.0
+                    if ($null -ne $res.TextAngle) { $ang = [double]$res.TextAngle }
+                    $payload = @{ ok = $true; angle = $ang; words = $words } | ConvertTo-Json -Compress -Depth 4
+                    [Console]::Out.WriteLine($payload)
+                    [Console]::Out.Flush()
+                } finally {
+                    if ($null -ne $bitmap) { $bitmap.Dispose() }
                 }
-                $ang = 0.0
-                if ($null -ne $res.TextAngle) { $ang = [double]$res.TextAngle }
-                $payload = @{ ok = $true; angle = $ang; words = $words } | ConvertTo-Json -Compress -Depth 4
-                [Console]::Out.WriteLine($payload)
-                [Console]::Out.Flush()
             } finally {
-                if ($null -ne $bitmap) { $bitmap.Dispose() }
+                if ($null -ne $ras) { $ras.Dispose() }
             }
         } finally {
-            $stream.Dispose()
+            if ($null -ne $ms) { $ms.Dispose() }
         }
     } catch {
         $err = ($_.Exception.Message -replace '[\r\n]+', ' ')
@@ -930,11 +934,54 @@ class ProfitSaldoOcrCollector:
         self._thread: Optional[threading.Thread] = None
         tmp_dir = Path(tempfile.gettempdir())
         pid = os.getpid()
-        self._bmp_pairs = (
-            (tmp_dir / f"profit_saldo_ocr_{pid}_l0.bmp", tmp_dir / f"profit_saldo_ocr_{pid}_r0.bmp"),
-            (tmp_dir / f"profit_saldo_ocr_{pid}_l1.bmp", tmp_dir / f"profit_saldo_ocr_{pid}_r1.bmp"),
+        # Ring buffer de 8 pares de BMP: evita qualquer colisão transitória com antivírus/Windows Defender
+        self._bmp_pairs = tuple(
+            (tmp_dir / f"profit_saldo_ocr_{pid}_l{i}.bmp", tmp_dir / f"profit_saldo_ocr_{pid}_r{i}.bmp")
+            for i in range(8)
         )
         self._bmp_idx = 0
+        self._consecutive_failures = 0
+        self._consecutive_missing_hwnd = 0
+
+    def _write_bmp_pair_resilient(
+        self,
+        left_crop: np.ndarray,
+        right_crop: np.ndarray,
+    ) -> Tuple[Path, Path]:
+        """Grava o par (left, right) no próximo slot livre do ring buffer, tolerando lock transitório."""
+        last_exc: Optional[Exception] = None
+        n_slots = len(self._bmp_pairs)
+        for _ in range(min(4, n_slots)):
+            left_bmp, right_bmp = self._bmp_pairs[self._bmp_idx % n_slots]
+            self._bmp_idx += 1
+            try:
+                _write_bgr_bmp(left_bmp, left_crop)
+                _write_bgr_bmp(right_bmp, right_crop)
+                return left_bmp, right_bmp
+            except OSError as exc:
+                last_exc = exc
+                continue
+        assert last_exc is not None
+        raise last_exc
+
+    def _record_transient_failure(self, reason: str, *, threshold: int = 5) -> None:
+        """
+        Não derruba um snapshot ONLINE válido em 1 falha transitória de captura/IO/OCR.
+        Só transita para OFFLINE após `threshold` falhas consecutivas (além da expiração
+        automática garantida por `stale_timeout_sec` em `get_snapshot()`).
+        """
+        self._consecutive_failures += 1
+        logger.debug(
+            "[PROFIT SALDO OCR] Falha transitória (%d/%d): %s",
+            self._consecutive_failures,
+            threshold,
+            reason,
+        )
+        if self._latest_snapshot.rtd_status != "ONLINE" or self._consecutive_failures >= threshold:
+            self._latest_snapshot = RtdSnapshot(
+                rtd_status="OFFLINE",
+                error_message=reason,
+            )
 
     def start(self) -> bool:
         if not self.enabled or self._running:
@@ -963,21 +1010,24 @@ class ProfitSaldoOcrCollector:
                     last_discover = now_mono
 
                 if cached_target is None:
-                    self._latest_snapshot = RtdSnapshot(
-                        rtd_status="OFFLINE",
-                        error_message="Aba Saldo do Times & Trades não encontrada no Profit",
-                    )
-                    self._stop_event.wait(max(poll_sec, 2.0))
+                    self._consecutive_missing_hwnd += 1
+                    if self._latest_snapshot.rtd_status != "ONLINE" or self._consecutive_missing_hwnd >= 3:
+                        self._latest_snapshot = RtdSnapshot(
+                            rtd_status="OFFLINE",
+                            error_message="Aba Saldo do Times & Trades não encontrada no Profit",
+                        )
+                    self._stop_event.wait(max(poll_sec, 1.5))
                     continue
 
+                self._consecutive_missing_hwnd = 0
                 hwnd, rect = cached_target
                 try:
                     arr = _capture_hwnd_halftone_bgr(hwnd, rect, self.scale)
                     if arr is None or arr.size == 0:
                         cached_target = None
-                        self._latest_snapshot = RtdSnapshot(
-                            rtd_status="OFFLINE",
-                            error_message="Falha na captura silenciosa PrintWindow da aba Saldo",
+                        self._record_transient_failure(
+                            "Falha na captura silenciosa PrintWindow da aba Saldo",
+                            threshold=4,
                         )
                         self._stop_event.wait(poll_sec)
                         continue
@@ -990,18 +1040,12 @@ class ProfitSaldoOcrCollector:
                     right_start = max(int(sw * 0.55), sw - 105 * self.scale)
                     right_crop = np.concatenate([pad, arr[:, right_start:, :], pad], axis=1)
 
-                    left_bmp, right_bmp = self._bmp_pairs[self._bmp_idx % 2]
-                    self._bmp_idx += 1
-                    _write_bgr_bmp(left_bmp, left_crop)
-                    _write_bgr_bmp(right_bmp, right_crop)
+                    left_bmp, right_bmp = self._write_bmp_pair_resilient(left_crop, right_crop)
 
                     left_words = ocr.recognize_bmp(left_bmp)
                     right_words = ocr.recognize_bmp(right_bmp)
                     if left_words is None or right_words is None:
-                        self._latest_snapshot = RtdSnapshot(
-                            rtd_status="OFFLINE",
-                            error_message="WinRT OCR indisponível",
-                        )
+                        self._record_transient_failure("WinRT OCR indisponível", threshold=4)
                     else:
                         balances = parse_two_strip_saldo_ocr(
                             left_words,
@@ -1010,19 +1054,16 @@ class ProfitSaldoOcrCollector:
                             row_y_tolerance=int(6 * self.scale),
                         )
                         if balances:
+                            self._consecutive_failures = 0
                             self._latest_snapshot = self._window.ingest_balances(balances)
                         else:
                             cached_target = None
-                            if self._latest_snapshot.rtd_status != "ONLINE":
-                                self._latest_snapshot = RtdSnapshot(
-                                    rtd_status="OFFLINE",
-                                    error_message="Nenhum player reconhecido na aba Saldo",
-                                )
+                            self._record_transient_failure(
+                                "Nenhum player reconhecido na aba Saldo",
+                                threshold=5,
+                            )
                 except Exception as exc:
-                    self._latest_snapshot = RtdSnapshot(
-                        rtd_status="OFFLINE",
-                        error_message=f"Erro OCR Saldo: {exc}",
-                    )
+                    self._record_transient_failure(f"Erro OCR Saldo: {exc}", threshold=5)
 
                 self._stop_event.wait(poll_sec)
         finally:
