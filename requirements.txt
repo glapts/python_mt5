@@ -5,5 +5,8 @@ numpy>=1.24.0
 colorama>=0.4.6
 tzdata>=2024.1; sys_platform == "win32"
 
-# Optional Live Feed Dependencies (Nelogica DDE / Windows COM)
-# comtypes>=1.4.0
+# Native MetaTrader 5 Live Market Data API (Windows only, free)
+MetaTrader5>=5.0.0; sys_platform == "win32"
+
+# Optional Profit RTD COM collector in shadow mode (Windows only, pure Python)
+comtypes>=1.4.0; sys_platform == "win32"

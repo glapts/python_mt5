@@ -1,10 +1,13 @@
-# Byte-compiled / optimized / DLL files
+# Byte-compiled / optimized / virtualenvs
 __pycache__/
 *.py[cod]
 *$py.class
+.venv/
+venv/
 
-# C extensions
+# C extensions & native binaries
 *.so
+*.dll
 
 # Distribution / packaging
 build/
@@ -19,10 +22,13 @@ backups/
 *.tar.gz
 *.7z
 
-# Large Logs and Rotated Files
+# Large Logs, Tape Dumps and Rotated Files
 data/logs_antigos/
+data/mt5_cache*/
+data/tape/
 data/*.log
 data/*.log.*
+data/tmp*
 live_alerts*.log*
 *.log
 *.log.*
@@ -32,6 +38,8 @@ scratch/
 *.tmp
 
 # Licenses & Local credentials
+.env
+.env.local
 licenca.key
 
 # OS & IDE

@@ -1,5 +1,6 @@
-# Assistente Quantitativo B3 - Mini-Dólar (WDO)
-$host.UI.RawUI.WindowTitle = "Assistente Quantitativo B3 - Mini-Dólar (WDO)"
+﻿# Assistente Quantitativo B3 - Mini-Dólar (WDO - MT5)
+$host.UI.RawUI.WindowTitle = "Assistente Quantitativo B3 - Mini-Dólar (WDO - MT5)"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Set-Location -Path $PSScriptRoot
-python main.py run-dde --symbol WDO
+$py = if (Test-Path "$PSScriptRoot\.venv\Scripts\python.exe") { "$PSScriptRoot\.venv\Scripts\python.exe" } else { "python" }
+& $py main.py run-mt5 --symbol WDO

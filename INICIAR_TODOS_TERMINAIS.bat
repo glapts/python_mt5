@@ -1,33 +1,29 @@
 @echo off
 chcp 65001 >nul
-title INICIAR TODOS OS TERMINAIS - ASSISTENTE WIN
+title INICIAR TODOS OS TERMINAIS - PYTHON_MT5 (WIN B3)
 cd /d "%~dp0"
 
 echo ===============================================================================
-echo     INICIALIZANDO OS 5 TERMINAIS OPERACIONAIS (WIN B3)
+echo     INICIALIZANDO OS 4 TERMINAIS OPERACIONAIS (WIN B3 - METATRADER 5)
 echo ===============================================================================
 echo.
-echo 1. Orquestrador Multi-Agente...
+echo 1. Orquestrador Multi-Agente (MT5)...
 start "1. ORQUESTRADOR MULTI-AGENTE" cmd /k "EXECUTAR_ORQUESTRADOR_AGENTES.bat"
 timeout /t 2 /nobreak > nul
 
-echo 2. Execution Harness Copiloto...
+echo 2. Execution Harness Copiloto (MT5)...
 start "2. HARNESS COPILOTO" cmd /k "EXECUTAR_HARNESS_COPILOTO.bat"
 timeout /t 2 /nobreak > nul
 
-echo 3. Whale Flow US Monitor...
-start "3. WHALE FLOW MONITOR" cmd /k "python whale_ny_monitor.py --mode LIVE_CLIPBOARD --no-f8"
+echo 3. Whale Flow Monitor (MT5 + Clipboard opcional)...
+start "3. WHALE FLOW MONITOR" cmd /k "INICIAR_WHALE_NY_MONITOR.bat"
 timeout /t 2 /nobreak > nul
 
-echo 4. Servico Tecla F8...
-start "4. TECLA F8 PROFIT" cmd /k "ATIVAR_TECLA_F8.bat"
-timeout /t 2 /nobreak > nul
-
-echo 5. Scalper Glaucio SMC 1M...
-start "5. SCALPER GLAUCIO" cmd /k "INICIAR_SCALPER_GLAUCIO.bat"
+echo 4. Scalper Glaucio SMC 1M (MT5)...
+start "4. SCALPER GLAUCIO" cmd /k "INICIAR_SCALPER_GLAUCIO.bat"
 
 echo.
 echo ===============================================================================
-echo     TODOS OS 5 TERMINAIS FORAM INICIADOS COM SUCESSO!
+echo     TODOS OS 4 TERMINAIS FORAM INICIALIZADOS COM SUCESSO!
 echo ===============================================================================
 pause

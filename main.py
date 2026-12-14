@@ -1,9 +1,10 @@
 """
 main.py
-Ponto de entrada principal do Assistente de Análise do Mini-Índice WIN — Profit Pro.
+Ponto de entrada principal do Assistente de Análise do Mini-Índice WIN — MetaTrader 5 (B3).
 Comandos:
-  diagnose    : Executa diagnóstico completo de ambiente, Profit, DDE e licenças.
-  run-dde     : Monitora o Profit Pro em tempo real via DDE.
+  diagnose    : Executa diagnóstico completo de ambiente, MetaTrader 5 e contratos vigentes.
+  run-mt5     : Monitora a B3 em tempo real via API nativa do MetaTrader 5.
+  scan-mt5    : Inspeciona cotação, ticks, candles multi-timeframe, VWAP Diária e ajuste no MT5.
   test-replay : Executa simulação determinística de replay e valida os 8 setups SMC.
   backtest    : Avalia os setups em série histórica simulada com custos e slippage.
 """
@@ -13,7 +14,8 @@ import argparse
 from datetime import datetime
 
 from core.engine import WinAnalysisAssistant
-from feeds.dde_feed import ProfitDDEFeed
+from feeds.mt5_feed import MT5MarketFeed
+from feeds.mt5_provider import MT5Config, MT5Provider
 from feeds.replay_feed import ReplayMarketFeed
 from ui.dashboard import run_dashboard
 from core.contract import (
@@ -30,38 +32,48 @@ from core.models import Direction, Candle
 
 def cmd_diagnose():
     print("=" * 70)
-    print("DIAGNÓSTICO OFICIAL DE INTEGRAÇÃO — PROFIT PRO & B3")
+    print("DIAGNÓSTICO OFICIAL DE INTEGRAÇÃO — METATRADER 5 & B3")
     print("=" * 70)
-    
+
     # 1. Sistema Operacional e Hardware
     import platform
+    import subprocess
     print(f"Sistema Operacional : {platform.system()} {platform.release()} ({platform.architecture()[0]})")
     print(f"Python Versão       : {sys.version.split()[0]}")
-    
-    # 2. Nelogica Profit
-    import subprocess
-    out = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Process -Name profitchart -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id"], capture_output=True, text=True)
+
+    # 2. Pacote Python MetaTrader5
+    try:
+        import MetaTrader5 as mt5_pkg  # type: ignore
+        print(f"MetaTrader5 Pacote  : INSTALADO (v{getattr(mt5_pkg, '__version__', 'desconhecida')})")
+    except ImportError:
+        print("MetaTrader5 Pacote  : NÃO INSTALADO (execute: pip install MetaTrader5)")
+
+    # 3. Processo terminal64 do MetaTrader 5
+    out = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", "Get-Process -Name terminal64 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id"],
+        capture_output=True,
+        text=True,
+    )
     pids = [p.strip() for p in out.stdout.splitlines() if p.strip().isdigit()]
     if pids:
-        print(f"ProfitChart Processo: ATIVO (PID: {', '.join(pids)})")
+        print(f"MT5 terminal64.exe  : ATIVO (PID: {', '.join(pids)})")
     else:
-        print("ProfitChart Processo: NÃO ENCONTRADO EM EXECUÇÃO")
+        print("MT5 terminal64.exe  : NÃO ENCONTRADO EM EXECUÇÃO")
 
-    # 3. Teste DDE
-    print("\nTestando Conexão DDE com Profit Pro...")
-    feed_dde = ProfitDDEFeed()
-    ok_dde = feed_dde.connect()
-    if ok_dde:
-        print("  [OK] Conexão DDE com 'profitchart|cot' estabelecida com sucesso!")
-        feed_dde.disconnect()
+    # 4. Teste de conexão nativa MT5
+    cfg = MT5Config.from_env()
+    print(f"Terminal Configurado: {cfg.terminal_path or '(auto)'}")
+    print("\nTestando Conexão Nativa com MetaTrader 5...")
+    provider = MT5Provider(config=cfg)
+    if provider.connect():
+        summary = provider.get_account_summary()
+        print("  [OK] Conexão nativa com MetaTrader 5 estabelecida com sucesso!")
+        print(f"       Terminal : {summary.get('terminal_name')} ({summary.get('terminal_company')})")
+        print(f"       Conta    : {summary.get('account_login')} | Servidor: {summary.get('account_server')}")
+        print(f"       Conectado: {summary.get('connected')} | Versão: {summary.get('version')}")
+        provider.disconnect()
     else:
-        print(f"  [FALHA] DDE: {feed_dde.health.error_message}")
-
-    # 4. Status da ProfitDLL / DataFeed
-    print("\nVerificando Licença ProfitDLL / Market Data SDK...")
-    print("  [STATUS] DLL NÃO INSTALADA NO AMBIENTE LOCAL.")
-    print("  [EXPLICAÇÃO] A assinatura comercial padrão do Profit Pro NÃO inclui a ProfitDLL.")
-    print("               Trata-se de um produto B2B com taxa de licenciamento e chave própria da Nelogica.")
+        print(f"  [FALHA] MT5: {provider.last_error}")
 
     # 5. Ativos Homologados e Contratos Vigentes
     win_contract = get_current_win_contract()
@@ -76,13 +88,13 @@ def cmd_diagnose():
     print("=" * 70)
 
 
-def cmd_run_dde(mode: str = "FIXO", symbol: str | None = None):
+def cmd_run_mt5(mode: str = "FIXO", symbol: str | None = None):
     chosen_symbol = resolve_symbol(symbol)
     spec = get_asset_spec(chosen_symbol)
-    print(f"Iniciando monitoramento ao vivo via Profit Pro DDE...")
+    print("Iniciando monitoramento ao vivo via MetaTrader 5 (API nativa)...")
     print(f"Ativo: {chosen_symbol} ({spec.name}) | Modo: {mode}")
     print(f"Parâmetros: Tick: {spec.tick_size} | Stop: {spec.default_stop_points} | Alvo: {spec.default_target_points} (R:R 1.60)")
-    feed = ProfitDDEFeed()
+    feed = MT5MarketFeed()
     assistant = WinAnalysisAssistant(feed=feed, symbol=chosen_symbol, mode=mode)
     run_dashboard(assistant)
 
@@ -248,7 +260,7 @@ def cmd_demo_alert():
     alert_buy_str = format_operational_alert(
         setup=setup_buy,
         regimes=regimes_buy,
-        source_name="Nelogica ProfitPro (DDE)",
+        source_name="MetaTrader 5 (Native API)",
         delay_ms=0.1,
         quality_status="ÍNTEGRO (FLUXO + ESTRUTURA)",
         use_color=True
@@ -317,7 +329,7 @@ def cmd_demo_alert():
     alert_sell_str = format_operational_alert(
         setup=setup_sell,
         regimes=regimes_sell,
-        source_name="Nelogica ProfitPro (DDE)",
+        source_name="MetaTrader 5 (Native API)",
         delay_ms=0.1,
         quality_status="ÍNTEGRO (FLUXO + ESTRUTURA)",
         use_color=True
@@ -328,40 +340,42 @@ def cmd_demo_alert():
     print("=" * 70 + "\n")
 
 
-def cmd_scan_dde(symbol: str | None = None):
-    """Varre todos os tópicos e campos DDE comuns para verificar quais estão ativos."""
+def cmd_scan_mt5(symbol: str | None = None):
+    """Inspeciona cotação, VWAP Diária, ajuste anterior e candles recentes no MetaTrader 5."""
     chosen_symbol = resolve_symbol(symbol)
     print("=" * 70)
-    print("VARREDURA DE CAMPOS DDE NO PROFIT PRO")
-    print(f"Ativo Selecionado: {chosen_symbol}")
+    print("INSPEÇÃO DE DADOS — METATRADER 5 (B3)")
+    print(f"Ativo Solicitado: {chosen_symbol}")
     print("=" * 70)
-    feed = ProfitDDEFeed()
-    if not feed.connect():
-        print(f"[ERRO] Não foi possível conectar ao DDE: {feed.health.error_message}")
+    provider = MT5Provider()
+    if not provider.connect():
+        print(f"[ERRO] Não foi possível conectar ao MT5: {provider.last_error}")
         return
-    
-    fields = [
-        "ULT", "ABE", "MAX", "MIN", "FEC", "VOL", "VAR", "VARPTS",
-        "OCP", "OVD", "VOC", "VOV", "NEG", "AGRVOLC", "AGRVOLV", "AGRSALDO", "HOR"
-    ]
-    
-    print(f"Testando campos para o ativo: {chosen_symbol}...")
-    found_any = False
-    for f in fields:
-        fmt = f"{chosen_symbol}.{f}"
-        val = feed._query_item(fmt, timeout_ms=100)
-        if val:
-            print(f"  [RECEBIDO] {fmt:20} = '{val}'")
-            found_any = True
-    
-    if not found_any:
-        print("\nNenhum dado retornado no momento.")
-        print("MOTIVOS POSSÍVEIS:")
-        print("1. O pregão da B3 está fechado (horário noturno / final de semana).")
-        print("2. A tabela de exportação precisa ser aberta no Profit Pro:")
-        print(f"   Menu: Ferramentas -> Exportar em tempo real (DDE / RTD) -> Adicionar {chosen_symbol}.")
+
+    try:
+        resolved = provider.ensure_symbol(chosen_symbol)
+        if not resolved:
+            print(f"[ERRO] {provider.last_error}")
+            return
+        print(f"Ativo Resolvido : {resolved}")
+        snap = provider.get_quote_snapshot(resolved)
+        if snap:
+            print(f"Último / Bid / Ask : {snap.last} / {snap.bid} / {snap.ask}")
+            print(f"Abertura/Máx/Mín   : {snap.open_price} / {snap.high_price} / {snap.low_price}")
+            print(f"Fech. Ant. / Var%  : {snap.prev_close} / {snap.change_pct}")
+            print(f"Volume Sessão      : {snap.volume} | Negócios: {snap.trades_count}")
+            print(f"Última Atualização : {snap.last_update}")
+        vwap = provider.get_daily_vwap(resolved)
+        print(f"VWAP Diária        : {vwap.value} (origem={vwap.source}, n={vwap.trades_count})")
+        sett = provider.get_prior_settlement(resolved)
+        print(f"Ajuste Anterior    : {sett.value} (origem={sett.source})")
+        for tf in (1, 2, 5, 60, 240):
+            bars = provider.get_candles(resolved, timeframe_minutes=tf, count=3)
+            last_close = bars[-1].close if bars else None
+            print(f"Candles {tf:>3}m       : {len(bars)} barras fechadas | Último close={last_close}")
+    finally:
+        provider.disconnect()
     print("=" * 70)
-    feed.disconnect()
 
 
 def cmd_replay_file(file_path: str | None, mode: str = "FIXO", delay: float = 0.0, symbol: str | None = None):
@@ -717,8 +731,8 @@ def cmd_run_harness(mode: str = "COPILOT", symbol: str | None = None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Assistente de Análise Quantitativa B3 — Profit Pro (WIN, WDO, Ações)")
-    parser.add_argument("command", choices=["diagnose", "run-dde", "run-harness", "test-replay", "backtest", "scan-dde", "demo-alert", "fvg-radar", "replay-file", "replay-clipboard", "batch-replay", "sim-fvg-delta", "sim-cenario3", "sim-liberado", "sim-compra", "sim-venda"], help="Comando a executar")
+    parser = argparse.ArgumentParser(description="Assistente de Análise Quantitativa B3 — MetaTrader 5 (WIN, WDO, Ações)")
+    parser.add_argument("command", choices=["diagnose", "run-mt5", "run-harness", "test-replay", "backtest", "scan-mt5", "demo-alert", "fvg-radar", "replay-file", "replay-clipboard", "batch-replay", "sim-fvg-delta", "sim-cenario3", "sim-liberado", "sim-compra", "sim-venda"], help="Comando a executar")
     parser.add_argument("--mode", default="FIXO", help="Modo de Stop e Alvo (FIXO, ESTRUTURAL) ou do Harness (COPILOT, FULL_AUTO)")
     parser.add_argument("--file", type=str, default=None, help="Caminho do arquivo CSV exportado do Profit Pro para replay")
     parser.add_argument("--dir", type=str, default="data/historico", help="Pasta com múltiplos arquivos CSV para teste em lote")
@@ -737,14 +751,14 @@ def main():
     
     if args.command == "diagnose":
         cmd_diagnose()
-    elif args.command == "run-dde":
-        cmd_run_dde(mode=args.mode, symbol=args.symbol)
+    elif args.command == "run-mt5":
+        cmd_run_mt5(mode=args.mode, symbol=args.symbol)
     elif args.command == "run-harness":
         cmd_run_harness(mode=args.mode, symbol=args.symbol)
     elif args.command == "test-replay":
         cmd_test_replay(mode=args.mode)
-    elif args.command == "scan-dde":
-        cmd_scan_dde(symbol=args.symbol)
+    elif args.command == "scan-mt5":
+        cmd_scan_mt5(symbol=args.symbol)
     elif args.command == "demo-alert":
         cmd_demo_alert()
     elif args.command == "fvg-radar":

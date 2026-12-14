@@ -1218,105 +1218,61 @@ class WhaleNYMonitor:
         return emitted
 
     def _start_b3_open_dde_thread(self):
-        """Poller DDE leve em background focado na janela 08:50–09:16 BRT."""
+        """Poller MT5 leve em background focado na janela 08:50–09:16 BRT."""
         if not self.enable_b3_open or (self._opening_dde_thread and self._opening_dde_thread.is_alive()):
             return
         self._opening_dde_stop.clear()
 
         def worker():
+            from feeds.mt5_feed import MT5MarketFeed
+            from feeds.mt5_provider import MT5Provider
+
+            feed = MT5MarketFeed(
+                provider=MT5Provider(),
+                enable_book=False,
+                enable_polling=False,
+                bootstrap_session=True,
+            )
+            connected = False
             try:
-                from ctypes import wintypes
-                from feeds.dde_feed import configure_ddeml_user32, PFNCALLBACK
-                user32 = ctypes.windll.user32
-                configure_ddeml_user32(user32)
-                hwinsta = user32.OpenWindowStationW("winsta0", False, 0x37F)
-                if hwinsta:
-                    user32.SetProcessWindowStation(hwinsta)
-                hdesk = user32.OpenDesktopW("default", 0, False, 0x1FF)
-                if hdesk:
-                    user32.SetThreadDesktop(hdesk)
+                while not self._opening_dde_stop.is_set():
+                    now = datetime.now()
+                    t = now.time()
+                    # Fora da janela 08:50–09:16 fica em repouso (~0% CPU)
+                    if t < dtime(8, 50) or t > dtime(9, 16):
+                        if connected:
+                            feed.disconnect()
+                            connected = False
+                        self._opening_dde_stop.wait(10.0)
+                        continue
 
-                cb_func = PFNCALLBACK(lambda *args: 0)
-                id_inst = wintypes.DWORD(0)
-                if user32.DdeInitializeW(ctypes.byref(id_inst), cb_func, 0, 0) != 0:
-                    return
-
-                cp_uni = 1200
-                xtyp_req = 0x20B0
-                cf_text = 1
-                hsz_srv = user32.DdeCreateStringHandleW(id_inst.value, "profitchart", cp_uni)
-                hsz_top = user32.DdeCreateStringHandleW(id_inst.value, "cot", cp_uni)
-                hconv = None
-
-                def q_item(tag: str) -> Optional[str]:
-                    nonlocal hconv
-                    if not hconv:
-                        return None
-                    hi = user32.DdeCreateStringHandleW(id_inst.value, f"{self.symbol}.{tag}", cp_uni)
-                    pdw = wintypes.DWORD(0)
-                    hd = user32.DdeClientTransaction(None, 0, hconv, hi, cf_text, xtyp_req, 150, ctypes.byref(pdw))
-                    val = None
-                    if hd:
-                        sz = user32.DdeGetData(hd, None, 0, 0)
-                        if sz > 0:
-                            buf = ctypes.create_string_buffer(sz)
-                            user32.DdeGetData(hd, buf, sz, 0)
-                            val = buf.value.decode("latin-1", errors="replace").strip()
-                        user32.DdeFreeDataHandle(hd)
-                    user32.DdeFreeStringHandle(id_inst.value, hi)
-                    return val
-
-                try:
-                    while not self._opening_dde_stop.is_set():
-                        now = datetime.now()
-                        t = now.time()
-                        # Fora da janela 08:50–09:16 fica em repouso (~0% CPU)
-                        if t < dtime(8, 50) or t > dtime(9, 16):
-                            if hconv:
-                                try:
-                                    user32.DdeDisconnect(hconv)
-                                except Exception:
-                                    pass
-                                hconv = None
-                            self._opening_dde_stop.wait(10.0)
+                    if not connected:
+                        if not feed.connect() or not feed.subscribe_symbol(self.symbol):
+                            feed.disconnect()
+                            self._opening_dde_stop.wait(2.0)
                             continue
+                        connected = True
 
-                        if not hconv:
-                            hconv = user32.DdeConnect(id_inst.value, hsz_srv, hsz_top, None)
-                            if not hconv:
-                                self._opening_dde_stop.wait(2.0)
-                                continue
+                    feed.poll_once()
+                    snap = feed.build_session_snapshot(self.symbol, now=now)
+                    if snap is not None and (snap.ult or snap.prt):
+                        self.ingest_opening_snapshot(snap, emit_console=True, persist=True)
+                    elif not feed.provider.is_connected():
+                        feed.disconnect()
+                        connected = False
 
-                        raw = {tag: q_item(tag) for tag in WHALE_OPEN_DDE_TAGS}
-                        if raw.get("ULT") or raw.get("PRT"):
-                            snap = DDEMarketSnapshot.from_raw_dict(raw, timestamp=now)
-                            self.ingest_opening_snapshot(snap, emit_console=True, persist=True)
-                        else:
-                            # Reconecta se o Profit tiver reiniciado
-                            try:
-                                user32.DdeDisconnect(hconv)
-                            except Exception:
-                                pass
-                            hconv = None
-
-                        sleep_s = 0.25 if dtime(9, 0) <= t <= dtime(9, 15, 30) else 2.0
-                        self._opening_dde_stop.wait(sleep_s)
-                finally:
-                    if hconv:
-                        try:
-                            user32.DdeDisconnect(hconv)
-                        except Exception:
-                            pass
-                    user32.DdeFreeStringHandle(id_inst.value, hsz_srv)
-                    user32.DdeFreeStringHandle(id_inst.value, hsz_top)
-                    user32.DdeUninitialize(id_inst.value)
+                    sleep_s = 0.25 if dtime(9, 0) <= t <= dtime(9, 15, 30) else 2.0
+                    self._opening_dde_stop.wait(sleep_s)
             except Exception:
-                # Fallback silencioso se DDE estiver indisponível
+                # Fallback silencioso se MT5 estiver indisponível
                 pass
+            finally:
+                if connected:
+                    feed.disconnect()
 
         self._opening_dde_thread = threading.Thread(
             target=worker,
-            name="WhaleB3OpenDDE",
+            name="WhaleB3OpenMT5",
             daemon=True,
         )
         self._opening_dde_thread.start()

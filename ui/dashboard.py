@@ -11,7 +11,6 @@ from datetime import datetime
 from core.engine import WinAnalysisAssistant
 from feeds.base_feed import BaseMarketFeed
 from feeds.replay_feed import ReplayMarketFeed
-from feeds.dde_feed import ProfitDDEFeed
 from core.contract import calculate_financial_risk
 
 

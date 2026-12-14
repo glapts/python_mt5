@@ -1,7 +1,7 @@
 """
 run_harness_copilot.py
 Execução Oficial do Execution Harness no Modo Copiloto (Assistido).
-Conecta-se ao Profit Pro via DDE/RTD ou executa em modo monitoramento ativo.
+Conecta-se gratuitamente ao MetaTrader 5 via `MT5MarketFeed` (ticks e candles nativos).
 Carrega e monitora os contratos:
   - data/niveis_60m.json (Zonas FVG e Dealing Range 50%)
   - data/runtime_state.json (Estado do Orquestrador e Circuit Breakers, com hot-reload Fail-Closed)
@@ -24,7 +24,8 @@ from core.harness.contracts import (
     RuntimeStateContract
 )
 from core.harness.execution_harness import ExecutionHarness
-from feeds.dde_feed import ProfitDDEFeed
+from feeds.mt5_feed import MT5MarketFeed
+from feeds.mt5_provider import MT5Config, MT5Provider
 from core.contract import get_current_win_contract, resolve_symbol
 
 
@@ -53,8 +54,9 @@ def load_contracts():
 
 def main():
     parser = argparse.ArgumentParser(description="Execution Harness - Modo Copiloto Assistido (WIN B3)")
-    parser.add_argument("--symbol", type=str, default=None, help="Ticker do contrato (ex: WIN, WINZ26)")
+    parser.add_argument("--symbol", type=str, default=None, help="Ticker do contrato (ex: WIN, WINZ26, WIN$N)")
     parser.add_argument("--mode", type=str, choices=["COPILOT", "FULL_AUTO"], default="COPILOT", help="Modo operacional")
+    parser.add_argument("--terminal-path", type=str, default=None, help="Caminho opcional para terminal64.exe do MT5")
     args = parser.parse_args()
 
     niveis, state = load_contracts()
@@ -86,7 +88,10 @@ def main():
         mode=exec_mode
     )
 
-    feed = ProfitDDEFeed()
+    cfg = MT5Config.from_env()
+    if args.terminal_path:
+        cfg.terminal_path = args.terminal_path
+    feed = MT5MarketFeed(provider=MT5Provider(config=cfg))
 
     # Callbacks do feed
     def on_trade_event(trade):
@@ -103,11 +108,17 @@ def main():
         on_candle=on_candle_event
     )
 
-    print(f"\n[FEED] Conectando ao Nelogica Profit Pro via DDE para {symbol}...")
+    print(f"\n[FEED] Conectando ao MetaTrader 5 para {symbol}...")
     try:
-        feed.connect()
-        feed.subscribe_symbol(symbol)
-        print("[FEED] Conexão iniciada! Monitorando fluxo institucional em tempo real...")
+        if not feed.connect():
+            print(f"[ERRO MT5] {feed.health.error_message}")
+            sys.exit(1)
+        if not feed.subscribe_symbol(symbol):
+            print(f"[ERRO MT5] {feed.health.error_message}")
+            feed.disconnect()
+            sys.exit(1)
+        resolved_sym = feed.provider.get_resolved_symbol(symbol)
+        print(f"[FEED] Conexão MT5 ativa ({resolved_sym})! Monitorando fluxo institucional em tempo real...")
         print("[HARNESS] Aguardando preço atingir zonas de 60m com confirmação de fluxo...\n")
         
         last_state_check = 0.0
@@ -160,7 +171,7 @@ def main():
         print("\n[HARNESS] Encerrando monitoramento a pedido do operador.")
         feed.disconnect()
     except Exception as e:
-        print(f"\n[HARNESS AVISO] Conexão DDE encerrada: {e}")
+        print(f"\n[HARNESS AVISO] Conexão MT5 encerrada: {e}")
         feed.disconnect()
 
 

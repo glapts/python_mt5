@@ -2,22 +2,24 @@
 chcp 65001 > nul
 cls
 echo ======================================================================
-echo   BACKTEST COM DADOS HISTORICOS REAIS B3 (JANEIRO A NOVEMBRO)
-echo   Algoritmo SMC & Tape Reading Institucional
+echo   BACKTEST COM DADOS HISTORICOS REAIS B3
+echo   Algoritmo SMC ^& Tape Reading Institucional (Python_MT5)
 echo ======================================================================
 echo.
 
-cd /d "C:\Users\glaci\assistente-win-profit"
+cd /d "%~dp0"
+set "PY=python"
+if exist "%~dp0.venv\Scripts\python.exe" set "PY=%~dp0.venv\Scripts\python.exe"
 
 echo 1. Verificando arquivos CSV na pasta data\historico...
-python check_real_data.py
+"%PY%" check_real_data.py
 echo.
 
 set /p RESP="Deseja iniciar o processamento completo agora? (S/N): "
 if /i "%RESP%"=="S" (
     echo.
     echo Iniciando Replay e Auditoria Quantitativa...
-    python batch_backtest.py --dir "C:\Users\glaci\assistente-win-profit\data\historico" --mode FIXO
+    "%PY%" batch_backtest.py --dir "%~dp0data\historico" --mode FIXO
 ) else (
     echo Operacao cancelada.
 )

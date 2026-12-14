@@ -1,12 +1,17 @@
-from core.engine import WinAnalysisAssistant
-from feeds.dde_feed import ProfitDDEFeed
+"""Teste rápido de avaliação ao vivo utilizando o feed nativo do MetaTrader 5."""
+
 import time
 
-feed = ProfitDDEFeed()
-assistant = WinAnalysisAssistant(feed=feed, symbol="WINZ26", mode="FIXO")
-assistant.start()
+from core.engine import WinAnalysisAssistant
+from feeds.mt5_feed import MT5MarketFeed
 
-print("Aguardando 2 segundos para o DDE processar...")
+feed = MT5MarketFeed()
+assistant = WinAnalysisAssistant(feed=feed, symbol="WIN", mode="FIXO")
+if not assistant.start():
+    print(f"[ERRO MT5] {feed.health.error_message}")
+    raise SystemExit(1)
+
+print("Aguardando 2 segundos para o MetaTrader 5 processar...")
 time.sleep(2.0)
 
 alert = assistant.evaluate_now()

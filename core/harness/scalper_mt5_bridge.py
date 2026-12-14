@@ -1,13 +1,13 @@
 """
-core/harness/scalper_dll_bridge.py
+core/harness/scalper_mt5_bridge.py
 ========================================================================================
-Camada de integração (Bridge) entre ProfitDLLFeed, DataQualityFilter e ScalperGlaucio.
+Camada de integração (Bridge) entre MT5MarketFeed, DataQualityFilter e ScalperGlaucio.
 
 REGRA DE OURO:
   - NÃO altera a lógica interna de `core/smc/scalper_glaucio.py`.
-  - Substitui apenas a coleta de dados DDE/Excel pela ProfitDLL.
+  - Conecta-se gratuitamente ao terminal local do MetaTrader 5 via `MT5MarketFeed`.
   - Aplica filtros externos de qualidade de dados (Bid/Ask, Spread, Volume e
-    Volatilidade) antes de confirmar/encaminhar o sinal ao GerenciadorDeOrdens.
+    Volatilidade) antes de confirmar/persistir cada sinal emitido.
 ========================================================================================
 """
 
@@ -16,10 +16,10 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime, time as dt_time
+from datetime import time as dt_time
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-from core.contract import TZ_BRASILIA
+from core.contract import resolve_symbol
 from core.harness.data_quality_filter import (
     DataQualityConfig,
     DataQualityDecision,
@@ -27,32 +27,33 @@ from core.harness.data_quality_filter import (
 )
 from core.models import Candle
 from core.smc.scalper_glaucio import ScalperGlaucio, ScalperSignal
-from feeds.profit_dll_feed import ProfitDLLFeed
-from feeds.profit_dll_wrapper import TARGET_ASSETS
+from feeds.mt5_feed import MT5MarketFeed
+from feeds.mt5_provider import TARGET_ASSETS
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass
 class FilteredSignalResult:
-    """Resultado completo do processamento de um sinal do ScalperGlaucio via DLL."""
+    """Resultado completo do processamento de um sinal do ScalperGlaucio via MT5."""
+
     ticker: str
     signal: ScalperSignal
     candle: Candle
     quality: DataQualityDecision
 
 
-class ScalperDLLBridge:
+class ScalperMT5Bridge:
     """
-    Orquestra a leitura em tempo real via ProfitDLL para os ativos alvo,
-    alimenta instâncias intocadas de `ScalperGlaucio` no fechamento de 1m e
-    aplica `DataQualityFilter` antes de acionar callbacks de execução/persistência.
+    Orquestra a leitura em tempo real via MetaTrader 5 para os ativos alvo,
+    alimenta instâncias intocadas de `ScalperGlaucio` no fechamento de `1m` e
+    aplica `DataQualityFilter` antes de acionar callbacks de persistência/alerta.
     """
 
     def __init__(
         self,
-        feed: ProfitDLLFeed,
-        strategy_tickers: Iterable[str] = ("WINZ26",),
+        feed: MT5MarketFeed,
+        strategy_tickers: Optional[Iterable[str]] = None,
         watch_tickers: Iterable[str] = TARGET_ASSETS,
         quality_filter: Optional[DataQualityFilter] = None,
         filter_trend: bool = True,
@@ -62,8 +63,11 @@ class ScalperDLLBridge:
         on_rejected_signal: Optional[Callable[[FilteredSignalResult], None]] = None,
     ):
         self.feed = feed
-        self.strategy_tickers = tuple((t or "").strip().upper() for t in strategy_tickers if t)
-        self.watch_tickers = tuple(dict.fromkeys([*(t.strip().upper() for t in watch_tickers if t), *self.strategy_tickers]))
+        raw_strategy = strategy_tickers if strategy_tickers is not None else (resolve_symbol("WIN"),)
+        self.strategy_tickers = tuple((t or "").strip().upper() for t in raw_strategy if t)
+        self.watch_tickers = tuple(
+            dict.fromkeys([*self.strategy_tickers, *(t.strip().upper() for t in watch_tickers if t)])
+        )
         self.quality_filter = quality_filter or DataQualityFilter(DataQualityConfig())
         self.on_approved_signal = on_approved_signal
         self.on_rejected_signal = on_rejected_signal
@@ -88,21 +92,21 @@ class ScalperDLLBridge:
         self.feed.set_symbol_candle_callback(self.on_symbol_candle_closed)
 
     def start(self) -> Dict[str, bool]:
-        """Conecta na ProfitDLL e inscreve todos os ativos alvo."""
+        """Conecta no MetaTrader 5 e habilita todos os ativos alvo."""
         if not self.feed.connect():
-            raise ConnectionError(f"Falha ao conectar na ProfitDLL: {self.feed.health.error_message}")
+            raise ConnectionError(f"Falha ao conectar no MetaTrader 5: {self.feed.health.error_message}")
         return self.feed.subscribe_symbols(self.watch_tickers)
 
     def stop(self) -> None:
-        """Encerra conexão com a ProfitDLL."""
+        """Encerra conexão com o MetaTrader 5."""
         self.feed.disconnect()
 
     def on_symbol_candle_closed(self, ticker: str, candle: Candle) -> List[FilteredSignalResult]:
         """
-        Processa candle 1m fechado proveniente da ProfitDLL.
+        Processa candle 1m fechado proveniente do MetaTrader 5.
         1. Atualiza métricas de volatilidade (ATR) no DataQualityFilter.
         2. Alimenta o ScalperGlaucio sem alterar suas regras originais.
-        3. Valida cada sinal emitido com Bid/Ask, Spread, Volume e Volatilidade da DLL.
+        3. Valida cada sinal emitido com Bid/Ask, Spread, Volume e Volatilidade do MT5.
         """
         sym = (ticker or "").strip().upper()
         self.quality_filter.update_candle(sym, candle)
@@ -122,7 +126,7 @@ class ScalperDLLBridge:
         if not raw_signals:
             return []
 
-        snap = self.feed.wrapper.get_quote_snapshot(sym)
+        snap = self.feed.get_quote_snapshot(sym)
         bid = snap.bid if snap else self.feed.GetBid(sym)
         ask = snap.ask if snap else self.feed.GetAsk(sym)
         session_vol = self.feed.GetVolume(sym)
@@ -151,7 +155,7 @@ class ScalperDLLBridge:
             else:
                 self.rejected_history.append(item)
                 logger.info(
-                    "[DLL_QUALITY_FILTER] Sinal bloqueado em %s (%s): %s",
+                    "[MT5_QUALITY_FILTER] Sinal bloqueado em %s (%s): %s",
                     sym,
                     sig.direction,
                     "; ".join(decision.reasons),
@@ -162,7 +166,7 @@ class ScalperDLLBridge:
         return results
 
     def get_quotes_table(self) -> Dict[str, Tuple[Optional[float], Optional[float], Optional[float], float]]:
-        """Retorna mapa {ticker: (last, bid, ask, volume)} dos ativos monitorados."""
+        """Retorna mapa `{ticker: (last, bid, ask, volume)}` dos ativos monitorados."""
         return {
             sym: (
                 self.feed.GetLastPrice(sym),
@@ -174,8 +178,9 @@ class ScalperDLLBridge:
         }
 
     def run_forever(self, status_interval_seconds: float = 30.0) -> None:
-        """Loop principal de leitura contínua via ProfitDLL substituindo Excel/DDE."""
-        self.start()
+        """Loop principal de leitura contínua via MetaTrader 5."""
+        if not self.feed.health.connected:
+            self.start()
         last_status = time.monotonic()
         try:
             while True:
@@ -183,7 +188,7 @@ class ScalperDLLBridge:
                 if now_mono - last_status >= status_interval_seconds:
                     health = self.feed.get_health()
                     logger.info(
-                        "[ProfitDLL] Status=%s | Aprovados=%d | Filtrados=%d",
+                        "[MT5] Status=%s | Aprovados=%d | Filtrados=%d",
                         health.status.value,
                         len(self.approved_history),
                         len(self.rejected_history),
@@ -191,6 +196,6 @@ class ScalperDLLBridge:
                     last_status = now_mono
                 time.sleep(0.5)
         except KeyboardInterrupt:
-            logger.info("Encerrando loop ProfitDLL por interrupção do usuário.")
+            logger.info("Encerrando loop MT5 por interrupção do usuário.")
         finally:
             self.stop()

@@ -1,8 +1,8 @@
 """
 core/harness/data_quality_filter.py
 ========================================================================================
-Camada externa de Filtro de Qualidade de Dados e Microestrutura baseada na precisão
-da ProfitDLL (Bid, Ask, Spread, Volume e Volatilidade), conforme PROJECT_SPEC.md (§6).
+Camada externa de Filtro de Qualidade de Dados e Microestrutura baseada nos dados
+do MetaTrader 5 (Bid, Ask, Spread, Volume e Volatilidade).
 
 REGRA DE OURO: Este módulo NÃO altera a lógica interna das estratégias (como o
 ScalperGlaucio). Ele atua externamente antes de confirmar/rotear um sinal gerado,
@@ -58,7 +58,7 @@ def resolve_quality_profile(ticker: str) -> AssetQualityProfile:
 
 @dataclass
 class DataQualityConfig:
-    """Configuração global dos filtros de qualidade da camada DLL."""
+    """Configuração global dos filtros de qualidade da camada de market data (MT5)."""
     atr_window: int = 14
     require_book_quotes: bool = True
     require_healthy_feed: bool = True
@@ -88,10 +88,10 @@ class DataQualityDecision:
 
 class DataQualityFilter:
     """
-    Filtro externo de qualidade de dados de mercado via DLL.
+    Filtro externo de qualidade de dados de mercado (MetaTrader 5).
 
     Verifica:
-      1. Saúde e frescor da conexão DLL (`is_healthy` e `quote_age_ms`).
+      1. Saúde e frescor da conexão (`is_healthy` e `quote_age_ms`).
       2. Presença e integridade de Bid/Ask (`bid > 0`, `ask >= bid`) e spread <= limite.
       3. Volume mínimo no candle de gatilho e volume mínimo de sessão (`GetVolume`).
       4. Volatilidade aceitável (amplitude da barra e média móvel de range / ATR).

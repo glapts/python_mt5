@@ -1,4 +1,215 @@
 {
-  "updated_at": "2026-12-09T08:52:30.000000",
-  "zones": {}
+  "updated_at": "2026-12-10T15:50:02.458090",
+  "zones": {
+    "ZONA_01_TOPO_DUPLO_179800": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_02_SUPORTE_INVERTIDO_178650": {
+      "status": "STANDBY_DEEP_PULLBACK",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_03_RESISTENCIA_177250": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_04_RESISTENCIA_176550": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_05_RESISTENCIA_175500": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_06_RESISTENCIA_174850": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_07_TETO_FVG_174400": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_08_RESISTENCIA_CHOCH_173900": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_09_RESISTENCIA_FVG_173300": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_10_ROMPIMENTO_TOPO_172800": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_11_TOPO_SEXTA_172600": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_12_ROMPIMENTO_C4_172200": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_13_TOPO_07DEZ_172050": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_14_ROMPIMENTO_BREAKER_171450": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_15_BREAKER_171300": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_16_ROMPIMENTO_FVG_170500": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_17_BREAKER_ROXO_170350": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_18_ROMPIMENTO_ABERTURA_169700": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_19_BREAKDOWN_ABERTURA_169550": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_20_SUPORTE_MIN_07DEZ_168850": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_21_BREAKDOWN_MIN_07DEZ_168700": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_22_SUPORTE_168300": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_23_BREAKDOWN_168150": {
+      "status": "UNMITIGATED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_24_SUPORTE_167250": {
+      "status": "TESTING_CONTINUATION",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_25_BREAKDOWN_167100": {
+      "status": "EXHAUSTED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_26_SUPORTE_165700": {
+      "status": "TESTING_CONTINUATION",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_27_BREAKDOWN_165550": {
+      "status": "EXHAUSTED",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_28_SUPORTE_FUNDO_MACRO_165200": {
+      "status": "TESTING_CONTINUATION",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_29_BREAKDOWN_FUNDO_MACRO_165100": {
+      "status": "UNMITIGATED",
+      "touch_count": 1,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    },
+    "ZONA_30_FUNDO_EXTREMO_160280": {
+      "status": "STANDBY_DEEP_PULLBACK",
+      "touch_count": 0,
+      "max_touches": 3,
+      "cooldown_until": null,
+      "max_clearance_reached": 0.0
+    }
+  }
 }

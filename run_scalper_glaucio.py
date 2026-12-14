@@ -2,11 +2,12 @@
 run_scalper_glaucio.py
 ========================================================================================
 EXECUTOR INTERATIVO POWERSHELL: Módulo ScalperGlaucio
-Monitora o Mini-Índice B3 em tempo real (via DDE do Profit Pro) ou em modo Replay.
+Monitora o Mini-Índice B3 em tempo real (via MetaTrader 5 nativo) ou em modo Replay.
 ========================================================================================
 Uso:
   python run_scalper_glaucio.py --replay --date 2026-11-23
   python run_scalper_glaucio.py --live
+  python run_scalper_glaucio.py --live --filtered --symbol WIN
 ========================================================================================
 """
 
@@ -129,11 +130,11 @@ def run_replay(target_date_str: str, file_path: str):
     print(f"{ANSI_CYAN}{'='*88}{ANSI_RESET}\n")
 
 
-def run_live(symbol: str, open_time_str: str = None, filter_trend: bool = True):
-    """Executa ao vivo conectando-se ao Profit Pro via DDE com poller dedicado de baixa latência (< 50ms)."""
-    from feeds.dde_feed import ProfitDDEFeed
+def run_live(symbol: str, open_time_str: str = None, filter_trend: bool = True, terminal_path: str = None):
+    """Executa ao vivo conectando-se gratuitamente ao MetaTrader 5."""
+    from feeds.mt5_feed import MT5MarketFeed
+    from feeds.mt5_provider import MT5Config, MT5Provider
 
-    # Parse opcional do horário de abertura (quando None, auto-detecta fim real do leilão via DDE)
     parsed_open = None
     if open_time_str:
         try:
@@ -142,10 +143,10 @@ def run_live(symbol: str, open_time_str: str = None, filter_trend: bool = True):
         except Exception:
             parsed_open = None
 
-    open_label = parsed_open.strftime('%H:%M') if parsed_open else "AUTO (pós-leilão DDE, fallback 09:03)"
+    open_label = parsed_open.strftime('%H:%M') if parsed_open else "AUTO (pós-leilão MT5, corte 09:03)"
     trend_mode_label = "ATIVO (Apenas a favor do dia)" if filter_trend else "LIVRE (Compras e Vendas permitidas)"
     print(f"\n{ANSI_GREEN}{'='*88}{ANSI_RESET}")
-    print(f"{ANSI_BOLD}[ScalperGlaucio] - MODO LIVE ATIVO: NELOGICA PROFIT PRO (POLLER LEVE DEDICADO){ANSI_RESET}")
+    print(f"{ANSI_BOLD}[ScalperGlaucio] - MODO LIVE ATIVO: METATRADER 5 (API NATIVA){ANSI_RESET}")
     print(f"{ANSI_GREEN}Ativo: {symbol} | Gaps >= 5 pts | Alvo: +100 pts | Stop: -150 pts | Filtro Tendência: {trend_mode_label} | Abertura: {open_label}{ANSI_RESET}")
     print(f"{ANSI_GREEN}{'='*88}{ANSI_RESET}\n")
 
@@ -159,9 +160,13 @@ def run_live(symbol: str, open_time_str: str = None, filter_trend: bool = True):
         market_open_time=parsed_open
     )
 
-    feed = ProfitDDEFeed(
-        lightweight_mode=True,
-        market_open_time=parsed_open
+    cfg = MT5Config.from_env()
+    if terminal_path:
+        cfg.terminal_path = terminal_path
+    feed = MT5MarketFeed(
+        provider=MT5Provider(config=cfg),
+        market_open_time=parsed_open,
+        enable_book=False,
     )
 
     log_path = os.path.join(base_dir, "data", "scalper_live.log")
@@ -206,9 +211,14 @@ def run_live(symbol: str, open_time_str: str = None, filter_trend: bool = True):
     feed.set_callbacks(on_candle=on_candle_event)
 
     try:
-        feed.connect()
-        feed.subscribe_symbol(symbol)
-        print(f"[ScalperGlaucio] Conexão DDE estabelecida com sucesso. Poller leve ativo (< 50ms). Aguardando barras...\n")
+        if not feed.connect():
+            print(f"{ANSI_RED}[ERRO MT5] {feed.health.error_message}{ANSI_RESET}")
+            sys.exit(1)
+        if not feed.subscribe_symbol(symbol):
+            print(f"{ANSI_RED}[ERRO MT5] {feed.health.error_message}{ANSI_RESET}")
+            sys.exit(1)
+        resolved = feed.provider.get_resolved_symbol(symbol)
+        print(f"[ScalperGlaucio] Conexão MT5 estabelecida ({resolved}). Aguardando fechamento de barras 1m...\n")
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
@@ -223,33 +233,31 @@ def main():
     except Exception:
         pass
     parser = argparse.ArgumentParser(description="Módulo ScalperGlaucio - SMC 1 Minuto no WIN B3")
-    parser.add_argument("--live", action="store_true", help="Executa conectado ao vivo no Profit via DDE")
-    parser.add_argument("--dll", action="store_true", help="Executa conectado ao vivo via ProfitDLL (ctypes, sem DDE/Excel)")
-    parser.add_argument("--dll-path", type=str, default=None, help="Caminho explícito para ProfitDLL.dll / profit.dll")
-    parser.add_argument("--skip-auth", action="store_true", default=False, help="No modo --dll, pula validação de credenciais")
+    parser.add_argument("--live", action="store_true", help="Executa conectado ao vivo no MetaTrader 5")
+    parser.add_argument("--filtered", action="store_true", help="Executa ao vivo no MT5 com DataQualityFilter (Bid/Ask, Spread, Volume, ATR)")
+    parser.add_argument("--terminal-path", type=str, default=None, help="Caminho opcional para terminal64.exe do MetaTrader 5")
     parser.add_argument("--replay", action="store_true", help="Executa replay de arquivo histórico")
     parser.add_argument("--date", type=str, default="2026-11-23", help="Data do replay (YYYY-MM-DD)")
-    parser.add_argument("--file", type=str, default="C:/Users/glaci/Downloads/1.imagens/winz26_ohlcv_atual.xlsx", help="Caminho do arquivo Excel")
-    parser.add_argument("--symbol", type=str, default=None, help="Ticker do contrato (ex: WINZ26)")
-    parser.add_argument("--open-time", type=str, default=None, help="Horário manual da 1ª barra pós-leilão (ex: 09:03). Omita para auto-detectar via DDE.")
+    parser.add_argument("--file", type=str, default="", help="Caminho do arquivo Excel para replay")
+    parser.add_argument("--symbol", type=str, default=None, help="Ticker do contrato (ex: WIN, WINZ26, WIN$N)")
+    parser.add_argument("--open-time", type=str, default=None, help="Horário manual da 1ª barra pós-leilão (ex: 09:03).")
     parser.add_argument("--no-filter-trend", action="store_true", help="Desativa o filtro de tendência do dia, permitindo compras e vendas em qualquer FVG")
 
     args = parser.parse_args()
     symbol = resolve_symbol(args.symbol)
 
-    if args.dll:
-        from run_scalper_glaucio_dll import main as dll_main
-        dll_main(
+    if args.filtered:
+        from run_scalper_glaucio_mt5 import main as mt5_main
+        mt5_main(
             symbol=symbol,
             open_time_str=args.open_time or "09:03",
-            dll_path=args.dll_path,
+            terminal_path=args.terminal_path,
             no_filter_trend=args.no_filter_trend,
-            skip_auth=args.skip_auth,
         )
     elif args.replay or not args.live:
         run_replay(args.date, args.file)
     else:
-        run_live(symbol, args.open_time, filter_trend=not args.no_filter_trend)
+        run_live(symbol, args.open_time, filter_trend=not args.no_filter_trend, terminal_path=args.terminal_path)
 
 
 if __name__ == "__main__":

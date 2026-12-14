@@ -3,24 +3,25 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "assistente-win-profit"
-version = "2.1.0"
-description = "Assistente de Análise Multi-Agente e Execution Harness Determinístico para Mini-Índice B3 (WIN)"
+name = "python-mt5"
+version = "3.0.0"
+description = "Assistente de Análise Multi-Agente e Execution Harness Determinístico para Mini-Índice B3 (WIN) via MetaTrader 5"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "pydantic>=2.7.0",
     "pandas>=2.0.0",
     "numpy>=1.24.0",
+    "colorama>=0.4.6",
+    "tzdata>=2024.1; sys_platform == 'win32'",
+    "MetaTrader5>=5.0.0; sys_platform == 'win32'",
+    "comtypes>=1.4.0; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=7.4.0",
     "pytest-cov>=4.1.0",
-]
-live = [
-    "comtypes>=1.4.0",
 ]
 
 [tool.pytest.ini_options]

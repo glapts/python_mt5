@@ -1,5 +1,6 @@
-# Assistente Quantitativo B3 - Mini-Índice (WIN)
-$host.UI.RawUI.WindowTitle = "Assistente Quantitativo B3 - Mini-Índice (WIN)"
+﻿# Assistente Quantitativo B3 - Mini-Índice (WIN - MT5)
+$host.UI.RawUI.WindowTitle = "Assistente Quantitativo B3 - Mini-Índice (WIN - MT5)"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Set-Location -Path $PSScriptRoot
-python main.py run-dde --symbol WIN
+$py = if (Test-Path "$PSScriptRoot\.venv\Scripts\python.exe") { "$PSScriptRoot\.venv\Scripts\python.exe" } else { "python" }
+& $py main.py run-mt5 --symbol WIN

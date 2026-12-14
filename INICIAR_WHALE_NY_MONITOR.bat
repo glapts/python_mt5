@@ -1,15 +1,17 @@
 @echo off
 chcp 65001 >nul
-title Whale Flow US & NY Cash Open Monitor (WIN B3)
-cd /d "C:\Users\glaci\assistente-win-profit"
+title Whale Flow US & NY Cash Open Monitor (WIN B3 - MT5)
+cd /d "%~dp0"
+set "PY=python"
+if exist "%~dp0.venv\Scripts\python.exe" set "PY=%~dp0.venv\Scripts\python.exe"
 
 echo ===============================================================================
-echo     INICIANDO MONITOR INSTITUCIONAL US (>= 400 CTS) & ABERTURA NY (11:30 BRT)
+echo     INICIANDO MONITOR INSTITUCIONAL & ABERTURA B3/NY (WIN B3 - MT5)
 echo ===============================================================================
 echo.
-echo Modulo quantitativo desacoplado ativo.
-echo Para alimentar o monitor via Clipboard: selecione ordens no Times & Trades e tecle Ctrl+C.
+echo Abertura B3 alimentada via MetaTrader 5.
+echo Opcional: copie ordens via Clipboard (Ctrl+C) para atribuicao de corretoras.
 echo.
-python whale_ny_monitor.py --mode LIVE_CLIPBOARD
+"%PY%" whale_ny_monitor.py --mode LIVE_CLIPBOARD --no-f8
 
 pause

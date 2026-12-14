@@ -1,9 +1,11 @@
 @echo off
 title REPLAY SCALPER GLAUCIO - SMC 1 MINUTO WIN B3
 chcp 65001 > nul
-cd /d "C:\Users\glaci\assistente-win-profit"
+cd /d "%~dp0"
+set "PY=python"
+if exist "%~dp0.venv\Scripts\python.exe" set "PY=%~dp0.venv\Scripts\python.exe"
 echo ========================================================================
-echo  EXECUTANDO REPLAY SCALPER GLAUCIO (DADOS REAIS PROFIT PRO 23/11/2026)
+echo  EXECUTANDO REPLAY SCALPER GLAUCIO (HISTORICO WIN B3)
 echo ========================================================================
-python run_scalper_glaucio.py --replay --date 2026-11-23
+"%PY%" run_scalper_glaucio.py --replay --date 2026-11-23
 pause
