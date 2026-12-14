@@ -36,8 +36,24 @@ from core.smc.vwap_smc_config import DEFAULT_RTD_PLAYERS
 
 logger = logging.getLogger(__name__)
 
-RTD_ATTRIBUTES: Tuple[str, ...] = ("ULT", "QUL", "ACP", "AVD", "OCP", "OVD", "NEG")
+RTD_ATTRIBUTES: Tuple[str, ...] = (
+    "ULT",
+    "QUL",
+    "ACP",
+    "AVD",
+    "OCP",
+    "OVD",
+    "NEG",
+    "AGRVOLC",
+    "AGRVOLV",
+    "AGRNEGC",
+    "AGRNEGV",
+    "AGRSALDO",
+    "VOC",
+    "VOV",
+)
 _EMPTY_TOKENS = frozenset({"", "-", "--", "N/D", "ND", "NONE", "NULL", "0"})
+_EMPTY_SIGNED_TOKENS = frozenset({"", "-", "--", "N/D", "ND", "NONE", "NULL"})
 
 # Códigos numéricos oficiais de corretoras B3 (matching EXATO por token, nunca substring)
 B3_BROKER_CODE_TO_PLAYER: Dict[str, str] = {
@@ -83,7 +99,7 @@ def sanitize_rtd_symbol(symbol: str, now: Optional[datetime] = None) -> str:
 
 def _has_useful_rtd_data(fields: Dict[str, Any]) -> bool:
     """Retorna True se ao menos um campo numérico ou textual válido foi recebido do RTD."""
-    for attr in ("ULT", "NEG", "OCP", "OVD", "QUL"):
+    for attr in ("ULT", "NEG", "OCP", "OVD", "QUL", "AGRVOLC", "AGRVOLV", "VOC", "VOV"):
         val = _to_optional_float(fields.get(attr))
         if val is not None and val > 0.0:
             return True
@@ -110,6 +126,9 @@ class RtdSnapshot:
     ocp: Optional[float] = None
     ovd: Optional[float] = None
     neg: Optional[int] = None
+    voc: Optional[float] = None
+    vov: Optional[float] = None
+    flow_source: str = "NONE"  # "BROKER" | "AGGRESSION" | "NONE"
     updated_at_epoch: float = 0.0
     error_message: str = ""
     active_topic: str = ""
@@ -153,6 +172,31 @@ def _to_optional_float(raw: Any) -> Optional[float]:
 
 def _to_optional_int(raw: Any) -> Optional[int]:
     val = _to_optional_float(raw)
+    return int(round(val)) if val is not None else None
+
+
+def _to_optional_signed_float(raw: Any) -> Optional[float]:
+    """Converte número com sinal preservando zero (`0`, `"0"`) e valores negativos."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        v = float(raw)
+        return v if v == v else None
+    s = str(raw).strip()
+    if not s or s.upper() in _EMPTY_SIGNED_TOKENS:
+        return None
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _to_optional_signed_int(raw: Any) -> Optional[int]:
+    val = _to_optional_signed_float(raw)
     return int(round(val)) if val is not None else None
 
 
@@ -205,10 +249,18 @@ class InstitutionalPlayerWindow:
         self.window_short_sec = max(1.0, float(window_short_sec))
         self.window_long_sec = max(self.window_short_sec, float(window_long_sec))
 
-        # Cada evento: (epoch_sec, player_label, side_sign [+1 BUY / -1 SELL], weight_qty)
+        # Cada evento de corretora: (epoch_sec, player_label, side_sign [+1 BUY / -1 SELL], weight_qty)
         self._events: Deque[Tuple[float, str, int, float]] = deque()
+        # Cada evento incremental de agressão RTD (Profit Pro 5.0+): (epoch_sec, d_vol_c, d_vol_v, d_neg_c, d_neg_v)
+        self._agr_events: Deque[Tuple[float, float, float, int, int]] = deque()
         self._last_neg: Optional[int] = None
         self._last_sig: Optional[Tuple[Any, ...]] = None
+
+        self._prev_agrvolc: Optional[float] = None
+        self._prev_agrvolv: Optional[float] = None
+        self._prev_agrnegc: Optional[int] = None
+        self._prev_agrnegv: Optional[int] = None
+        self._prev_agrsaldo: Optional[float] = None
 
         self._last_ult: Optional[float] = None
         self._last_qul: Optional[float] = None
@@ -216,8 +268,11 @@ class InstitutionalPlayerWindow:
         self._last_avd: str = ""
         self._last_ocp: Optional[float] = None
         self._last_ovd: Optional[float] = None
+        self._last_voc: Optional[float] = None
+        self._last_vov: Optional[float] = None
         self._active_topic: str = ""
         self._diagnostic_logged: bool = False
+        self._agr_diagnostic_logged: bool = False
 
     def match_player(self, raw_broker: Any) -> Optional[str]:
         """
@@ -267,6 +322,8 @@ class InstitutionalPlayerWindow:
         cutoff = now_epoch - self.window_long_sec
         while self._events and self._events[0][0] < cutoff:
             self._events.popleft()
+        while self._agr_events and self._agr_events[0][0] < cutoff:
+            self._agr_events.popleft()
 
     def ingest_fields(
         self,
@@ -282,9 +339,16 @@ class InstitutionalPlayerWindow:
         qul = _to_optional_float(fields.get("QUL"))
         ocp = _to_optional_float(fields.get("OCP"))
         ovd = _to_optional_float(fields.get("OVD"))
+        voc = _to_optional_signed_float(fields.get("VOC"))
+        vov = _to_optional_signed_float(fields.get("VOV"))
         neg = _to_optional_int(fields.get("NEG"))
         acp_raw = str(fields.get("ACP") or "").strip()
         avd_raw = str(fields.get("AVD") or "").strip()
+        agrvolc = _to_optional_signed_float(fields.get("AGRVOLC"))
+        agrvolv = _to_optional_signed_float(fields.get("AGRVOLV"))
+        agrnegc = _to_optional_signed_int(fields.get("AGRNEGC"))
+        agrnegv = _to_optional_signed_int(fields.get("AGRNEGV"))
+        agrsaldo = _to_optional_signed_float(fields.get("AGRSALDO"))
 
         if ult is not None and ult > 0.0:
             self._last_ult = ult
@@ -294,10 +358,81 @@ class InstitutionalPlayerWindow:
             self._last_ocp = ocp
         if ovd is not None and ovd > 0.0:
             self._last_ovd = ovd
+        if voc is not None and voc >= 0.0:
+            self._last_voc = voc
+        if vov is not None and vov >= 0.0:
+            self._last_vov = vov
         if acp_raw and acp_raw.upper() not in _EMPTY_TOKENS:
             self._last_acp = acp_raw
         if avd_raw and avd_raw.upper() not in _EMPTY_TOKENS:
             self._last_avd = avd_raw
+
+        # Ingestão incremental de agressão real B3 via Profit RTD (AGRVOLC/AGRVOLV/AGRNEGC/AGRNEGV)
+        if agrvolc is not None and agrvolv is not None and agrvolc >= 0.0 and agrvolv >= 0.0:
+            if self._prev_agrvolc is None or self._prev_agrvolv is None:
+                # 1ª amostra apenas ancora o baseline acumulado do dia (sem injetar pico histórico na janela)
+                self._prev_agrvolc = agrvolc
+                self._prev_agrvolv = agrvolv
+                self._prev_agrnegc = agrnegc
+                self._prev_agrnegv = agrnegv
+                self._prev_agrsaldo = agrsaldo
+                if not self._agr_diagnostic_logged:
+                    self._agr_diagnostic_logged = True
+                    logger.info(
+                        "[PROFIT RTD DIAG] Fluxo de agressão ancorado | topic=%s | AGRVOLC=%.0f AGRVOLV=%.0f AGRSALDO=%s",
+                        self._active_topic or "-",
+                        agrvolc,
+                        agrvolv,
+                        f"{agrsaldo:+.0f}" if agrsaldo is not None else "N/D",
+                    )
+            elif agrvolc < self._prev_agrvolc or agrvolv < self._prev_agrvolv:
+                # Reset de contadores na abertura de novo pregão (ex.: pregão anterior -> 0 às 09:00)
+                logger.info(
+                    "[PROFIT RTD] Reset de contadores AGRVOLC/AGRVOLV detectado (%.0f/%.0f -> %.0f/%.0f)",
+                    self._prev_agrvolc,
+                    self._prev_agrvolv,
+                    agrvolc,
+                    agrvolv,
+                )
+                self._prev_agrvolc = agrvolc
+                self._prev_agrvolv = agrvolv
+                self._prev_agrnegc = agrnegc
+                self._prev_agrnegv = agrnegv
+                self._prev_agrsaldo = agrsaldo
+            else:
+                d_vc = agrvolc - self._prev_agrvolc
+                d_vv = agrvolv - self._prev_agrvolv
+                d_nc = (
+                    (agrnegc - self._prev_agrnegc)
+                    if (agrnegc is not None and self._prev_agrnegc is not None and agrnegc >= self._prev_agrnegc)
+                    else 0
+                )
+                d_nv = (
+                    (agrnegv - self._prev_agrnegv)
+                    if (agrnegv is not None and self._prev_agrnegv is not None and agrnegv >= self._prev_agrnegv)
+                    else 0
+                )
+                self._prev_agrvolc = agrvolc
+                self._prev_agrvolv = agrvolv
+                if agrnegc is not None:
+                    self._prev_agrnegc = agrnegc
+                if agrnegv is not None:
+                    self._prev_agrnegv = agrnegv
+                if agrsaldo is not None:
+                    self._prev_agrsaldo = agrsaldo
+                if d_vc > 0.0 or d_vv > 0.0:
+                    self._agr_events.append((ts, d_vc, d_vv, d_nc, d_nv))
+        elif self._prev_agrvolc is None and agrsaldo is not None:
+            # Fallback quando apenas AGRSALDO está disponível
+            if self._prev_agrsaldo is None:
+                self._prev_agrsaldo = agrsaldo
+            else:
+                d_s = agrsaldo - self._prev_agrsaldo
+                self._prev_agrsaldo = agrsaldo
+                if d_s > 0.0:
+                    self._agr_events.append((ts, d_s, 0.0, 0, 0))
+                elif d_s < 0.0:
+                    self._agr_events.append((ts, 0.0, -d_s, 0, 0))
 
         # Deduplicação de atualização RTD (evita contar o mesmo negócio em polls repetidos)
         is_new_trade = False
@@ -362,30 +497,65 @@ class InstitutionalPlayerWindow:
         saldo_30 = 0.0
         ev_15 = 0
         ev_30 = 0
-        player_counts: Dict[str, List[int]] = defaultdict(lambda: [0, 0])  # [buy_hits, sell_hits]
-
-        for ev_ts, player, sign, qty in self._events:
-            signed_qty = float(sign) * float(qty)
-            saldo_30 += signed_qty
-            ev_30 += 1
-            if sign > 0:
-                player_counts[player][0] += 1
-            else:
-                player_counts[player][1] += 1
-            if ev_ts >= cutoff_15:
-                saldo_15 += signed_qty
-                ev_15 += 1
-
-        # Formato compacto e auditável: "Goldman:3B/1S,UBS:2B,BTG:1S"
         parts: List[str] = []
-        for pname in sorted(player_counts.keys()):
-            b_cnt, s_cnt = player_counts[pname]
-            if b_cnt and s_cnt:
-                parts.append(f"{pname}:{b_cnt}B/{s_cnt}S")
-            elif b_cnt:
-                parts.append(f"{pname}:{b_cnt}B")
-            elif s_cnt:
-                parts.append(f"{pname}:{s_cnt}S")
+        flow_source = "NONE"
+
+        if self._events:
+            flow_source = "BROKER"
+            player_counts: Dict[str, List[int]] = defaultdict(lambda: [0, 0])  # [buy_hits, sell_hits]
+            for ev_ts, player, sign, qty in self._events:
+                signed_qty = float(sign) * float(qty)
+                saldo_30 += signed_qty
+                ev_30 += 1
+                if sign > 0:
+                    player_counts[player][0] += 1
+                else:
+                    player_counts[player][1] += 1
+                if ev_ts >= cutoff_15:
+                    saldo_15 += signed_qty
+                    ev_15 += 1
+
+            # Formato compacto e auditável: "Goldman:3B/1S,UBS:2B,BTG:1S"
+            for pname in sorted(player_counts.keys()):
+                b_cnt, s_cnt = player_counts[pname]
+                if b_cnt and s_cnt:
+                    parts.append(f"{pname}:{b_cnt}B/{s_cnt}S")
+                elif b_cnt:
+                    parts.append(f"{pname}:{b_cnt}B")
+                elif s_cnt:
+                    parts.append(f"{pname}:{s_cnt}S")
+        elif self._agr_events:
+            flow_source = "AGGRESSION"
+            vol_c_30 = 0.0
+            vol_v_30 = 0.0
+            neg_c_30 = 0
+            neg_v_30 = 0
+            vol_c_15 = 0.0
+            vol_v_15 = 0.0
+
+            for ev_ts, d_vc, d_vv, d_nc, d_nv in self._agr_events:
+                vol_c_30 += d_vc
+                vol_v_30 += d_vv
+                neg_c_30 += d_nc
+                neg_v_30 += d_nv
+                ev_30 += 1
+                if ev_ts >= cutoff_15:
+                    vol_c_15 += d_vc
+                    vol_v_15 += d_vv
+                    ev_15 += 1
+
+            saldo_15 = vol_c_15 - vol_v_15
+            saldo_30 = vol_c_30 - vol_v_30
+
+            # Formato compacto e auditável: "AGR_C:420(tm=14.0),AGR_V:110(tm=5.5),BOOK:45x20"
+            if vol_c_30 > 0.0:
+                tm_c = (vol_c_30 / neg_c_30) if neg_c_30 > 0 else 0.0
+                parts.append(f"AGR_C:{vol_c_30:.0f}(tm={tm_c:.1f})" if tm_c > 0.0 else f"AGR_C:{vol_c_30:.0f}")
+            if vol_v_30 > 0.0:
+                tm_v = (vol_v_30 / neg_v_30) if neg_v_30 > 0 else 0.0
+                parts.append(f"AGR_V:{vol_v_30:.0f}(tm={tm_v:.1f})" if tm_v > 0.0 else f"AGR_V:{vol_v_30:.0f}")
+            if self._last_voc is not None and self._last_vov is not None and (self._last_voc > 0.0 or self._last_vov > 0.0):
+                parts.append(f"BOOK:{self._last_voc:.0f}x{self._last_vov:.0f}")
 
         return RtdSnapshot(
             rtd_status=status,
@@ -401,6 +571,9 @@ class InstitutionalPlayerWindow:
             ocp=self._last_ocp,
             ovd=self._last_ovd,
             neg=self._last_neg,
+            voc=self._last_voc,
+            vov=self._last_vov,
+            flow_source=flow_source,
             updated_at_epoch=ts,
             error_message=error_message,
             active_topic=self._active_topic,

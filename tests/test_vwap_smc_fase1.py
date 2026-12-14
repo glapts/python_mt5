@@ -576,6 +576,54 @@ class TestProfitRtdShadow(unittest.TestCase):
         self.assertEqual(snap.rtd_status, "OFFLINE")
         self.assertLess(elapsed_ms, 5.0)
 
+    def test_aggression_flow_fallback_anchor_rolloff_ticket_and_session_reset(self):
+        win = InstitutionalPlayerWindow(window_short_sec=15.0, window_long_sec=30.0)
+        base = 2_000_000.0
+
+        # 1a amostra ancora baseline acumulado do dia sem injetar 2.4M na janela
+        s0 = win.ingest_fields(
+            {"ULT": 164500, "AGRVOLC": 2_400_000, "AGRVOLV": 2_450_000, "AGRNEGC": 800_000, "AGRNEGV": 810_000, "VOC": 35, "VOV": 20},
+            now_epoch=base,
+        )
+        self.assertEqual(s0.rtd_inst_saldo_15s, 0.0)
+        self.assertEqual(s0.rtd_inst_saldo_30s, 0.0)
+        self.assertEqual(s0.flow_source, "NONE")
+
+        # t=+5s: +300 cts compra (20 neg -> tm=15.0) e +100 cts venda (20 neg -> tm=5.0) -> saldo +200
+        s1 = win.ingest_fields(
+            {"ULT": 164510, "AGRVOLC": 2_400_300, "AGRVOLV": 2_450_100, "AGRNEGC": 800_020, "AGRNEGV": 810_020, "VOC": 45, "VOV": 20},
+            now_epoch=base + 5.0,
+        )
+        self.assertEqual(s1.flow_source, "AGGRESSION")
+        self.assertEqual(s1.rtd_inst_saldo_15s, 200.0)
+        self.assertEqual(s1.rtd_inst_saldo_30s, 200.0)
+        self.assertIn("AGR_C:300(tm=15.0)", s1.rtd_players_ativos)
+        self.assertIn("AGR_V:100(tm=5.0)", s1.rtd_players_ativos)
+        self.assertIn("BOOK:45x20", s1.rtd_players_ativos)
+
+        # t=+22s: evento de t=+5s sai da janela de 15s, mas fica na de 30s; +50 compra / +150 venda -> delta -100
+        s2 = win.ingest_fields(
+            {"ULT": 164495, "AGRVOLC": 2_400_350, "AGRVOLV": 2_450_250, "AGRNEGC": 800_025, "AGRNEGV": 810_030, "VOC": 15, "VOV": 60},
+            now_epoch=base + 22.0,
+        )
+        self.assertEqual(s2.rtd_inst_saldo_15s, -100.0)
+        self.assertEqual(s2.rtd_inst_saldo_30s, 100.0)  # +200 - 100
+
+        # Reset de pregão (contadores caem para valores baixos): re-ancora sem delta negativo espúrio
+        s3 = win.ingest_fields(
+            {"ULT": 164500, "AGRVOLC": 10, "AGRVOLV": 5, "AGRNEGC": 2, "AGRNEGV": 1},
+            now_epoch=base + 23.0,
+        )
+        self.assertEqual(s3.rtd_inst_saldo_15s, -100.0)
+        self.assertEqual(s3.rtd_inst_saldo_30s, 100.0)
+        # Novo delta pós-reset volta a contar normalmente (+40 compra)
+        s4 = win.ingest_fields(
+            {"ULT": 164505, "AGRVOLC": 50, "AGRVOLV": 5, "AGRNEGC": 4, "AGRNEGV": 1},
+            now_epoch=base + 24.0,
+        )
+        self.assertEqual(s4.rtd_inst_saldo_15s, -60.0)
+        self.assertEqual(s4.rtd_inst_saldo_30s, 140.0)
+
 
 class TestMarketOrderFastPathAndTelemetry(unittest.TestCase):
     def test_place_market_order_demo_fast_path_skips_order_check_and_blocks_real(self):
