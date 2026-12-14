@@ -46,7 +46,8 @@ from feeds.base_feed import FeedConnectionStatus
 from feeds.mt5_feed import MT5MarketFeed
 from feeds.mt5_order_router import MT5OrderRouter, RouterMode
 from feeds.mt5_provider import MT5Provider
-from feeds.profit_rtd_collector import ProfitRtdCollector, sanitize_rtd_symbol
+from feeds.profit_rtd_collector import ProfitRtdCollector, RtdSnapshot, sanitize_rtd_symbol
+from feeds.profit_saldo_ocr_collector import ProfitSaldoOcrCollector
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,7 @@ class Fase1VwapSmcSession:
         fase1_cfg: Fase1Config,
         cross_market_getter: Optional[Callable[[], Any]] = None,
         rtd_collector: Optional[ProfitRtdCollector] = None,
+        saldo_ocr_collector: Optional[ProfitSaldoOcrCollector] = None,
         async_telemetry: bool = True,
     ):
         self.provider = provider
@@ -157,9 +159,27 @@ class Fase1VwapSmcSession:
             use_subprocess=self.cfg.rtd_use_subprocess,
             topic_fallback_timeout_sec=self.cfg.rtd_topic_fallback_timeout_sec,
         )
+        self.saldo_ocr_collector = saldo_ocr_collector or ProfitSaldoOcrCollector(
+            enabled=(self.cfg.enable_profit_rtd_shadow and self.cfg.enable_profit_saldo_ocr),
+            players=self.cfg.rtd_players,
+            poll_interval_ms=self.cfg.saldo_ocr_poll_interval_ms,
+            window_short_sec=self.cfg.rtd_window_short_sec,
+            window_long_sec=self.cfg.rtd_window_long_sec,
+            scale=self.cfg.saldo_ocr_scale,
+        )
 
         self._tick_lock = threading.Lock()
         self._eod_shadow_closed = False
+
+    def get_profit_telemetry_snapshot(self) -> RtdSnapshot:
+        """
+        Retorna snapshot O(1) em RAM priorizando players institucionais via OCR silencioso
+        da aba `Saldo` do Profit Pro; se indisponível, usa automaticamente o fluxo RTD B3.
+        """
+        ocr_snap = self.saldo_ocr_collector.get_snapshot()
+        if ocr_snap.rtd_status == "ONLINE" and ocr_snap.flow_source == "SALDO_OCR":
+            return ocr_snap
+        return self.rtd_collector.get_snapshot()
 
     def _on_shadow_resolved(self, order: ShadowLimitOrder) -> None:
         self.telemetry.resolve_shadow_outcome(order)
@@ -198,6 +218,8 @@ class Fase1VwapSmcSession:
 
         if self.cfg.enable_profit_rtd_shadow:
             self.rtd_collector.start()
+            if self.cfg.enable_profit_saldo_ocr:
+                self.saldo_ocr_collector.start()
 
         return {
             "template_ok": template_ok,
@@ -263,8 +285,8 @@ class Fase1VwapSmcSession:
         return False, allowed
 
     def _handle_signal(self, sig: VwapSmcSignal, now: Optional[datetime] = None) -> None:
-        # Snapshot instantâneo O(1) em RAM do Profit RTD (nunca bloqueia)
-        rtd_snap = self.rtd_collector.get_snapshot()
+        # Snapshot instantâneo O(1) em RAM do Profit (Saldo OCR Players -> fallback RTD Agressão; nunca bloqueia)
+        rtd_snap = self.get_profit_telemetry_snapshot()
         rtd_dict = rtd_snap.to_telemetry_dict()
         cm_ok, cm_label = self._cross_market_allows(sig.direcao)
 
@@ -342,7 +364,8 @@ class Fase1VwapSmcSession:
                 f"{col}{ANSI_BOLD}[FASE1 {decision.action}]{ANSI_RESET} {sig.setup} {sig.direcao} ({sig.gatilho_tipo}) | "
                 f"Px={decision.price:.0f} SL={decision.sl:.0f} (-{sig.sl_pontos:.0f}) TP={decision.tp:.0f} (+{sig.tp_pontos:.0f}) | "
                 f"Lat={decision.latency_ms or 0.0:.1f}ms | HTF={sig.htf_zona_confluente} | "
-                f"RTD={rtd_snap.rtd_status} (15s={rtd_snap.rtd_inst_saldo_15s:+.0f}, 30s={rtd_snap.rtd_inst_saldo_30s:+.0f})"
+                f"RTD={rtd_snap.rtd_status}[{rtd_snap.flow_source}] (15s={rtd_snap.rtd_inst_saldo_15s:+.0f}, 30s={rtd_snap.rtd_inst_saldo_30s:+.0f}"
+                f"{(' | ' + rtd_snap.rtd_players_ativos) if rtd_snap.rtd_players_ativos else ''})"
             )
         else:
             # DRY_RUN_OK ou bloqueado/rejeitado pelo roteador (ex.: posição já aberta)
@@ -387,6 +410,7 @@ class Fase1VwapSmcSession:
         return events
 
     def stop(self) -> None:
+        self.saldo_ocr_collector.stop()
         self.rtd_collector.stop()
         self.telemetry.close()
 
@@ -430,7 +454,7 @@ def run_fase1_loop(
     print(f" Ativo / Modo    : {resolved_symbol} | {router.config.mode.value} | Contratos: {router.config.contracts} | Magic: {router.config.magic}")
     print(f" Payoff / Stop   : Alvo +{fase1_cfg.target_pts:.0f} pts | Stop {fase1_cfg.min_stop_pts:.0f}-{fase1_cfg.max_stop_pts:.0f} pts (Buffer +{fase1_cfg.stop_buffer_pts:.0f} pts)")
     print(f" Janela Entradas : {router.config.entry_start.strftime('%H:%M')}-{router.config.entry_end.strftime('%H:%M')} BRT | NY Blackout: {'OFF' if router.config.disable_ny_blackout else 'ON'} | Max Stops: {router.config.max_daily_stops or 'OFF'}")
-    print(f" Profit RTD      : {'SHADOW ON' if fase1_cfg.enable_profit_rtd_shadow else 'OFF'} (VETO={fase1_cfg.enable_profit_veto}, EXTENDER={fase1_cfg.enable_profit_target_extender})")
+    print(f" Profit RTD      : {'SHADOW ON' if fase1_cfg.enable_profit_rtd_shadow else 'OFF'} | Saldo OCR Players: {'ON' if (fase1_cfg.enable_profit_rtd_shadow and fase1_cfg.enable_profit_saldo_ocr) else 'OFF'} (VETO={fase1_cfg.enable_profit_veto}, EXTENDER={fase1_cfg.enable_profit_target_extender})")
     print(f" Fast-Path MT5   : skip_order_check_on_market={router.config.skip_order_check_on_market} | Poll={fase1_cfg.poll_interval_ms}ms")
     print(f" Telemetria      : {fase1_cfg.telemetry_csv_path} & {fase1_cfg.telemetry_jsonl_path}")
     print(f"{ANSI_CYAN}{'=' * 88}{ANSI_RESET}\n")
@@ -485,18 +509,19 @@ def run_fase1_loop(
 
             if (now_mono - last_hb) >= 60.0:
                 last_hb = now_mono
-                rtd_s = session.rtd_collector.get_snapshot()
+                rtd_s = session.get_profit_telemetry_snapshot()
                 vw_snap = session.engine.last_vwap_snapshot
                 vw_txt = (
                     f"{vw_snap.regime_vwap} ({vw_snap.dist_vwap_pts:+.0f}pts / {vw_snap.dist_vwap_sigma:+.2f}σ)"
                     if vw_snap and vw_snap.vwap_valor is not None
                     else "AGUARDANDO_M1"
                 )
+                pl_suffix = f" | {rtd_s.rtd_players_ativos}" if rtd_s.rtd_players_ativos else ""
                 print(
                     f"[{datetime.now(TZ_BRASILIA).strftime('%H:%M:%S')}] "
                     f"FASE1 | Last={feed.last_price:.0f} | VWAP={vw_txt} | "
                     f"ShadowAtivos={len(session.shadow_sim.active_orders)} | "
-                    f"RTD={rtd_s.rtd_status} (15s={rtd_s.rtd_inst_saldo_15s:+.0f}, 30s={rtd_s.rtd_inst_saldo_30s:+.0f})"
+                    f"RTD={rtd_s.rtd_status}[{rtd_s.flow_source}] (15s={rtd_s.rtd_inst_saldo_15s:+.0f}, 30s={rtd_s.rtd_inst_saldo_30s:+.0f}{pl_suffix})"
                 )
             time.sleep(0.25)
     except KeyboardInterrupt:

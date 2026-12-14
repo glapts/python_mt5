@@ -624,6 +624,65 @@ class TestProfitRtdShadow(unittest.TestCase):
         self.assertEqual(s4.rtd_inst_saldo_15s, -60.0)
         self.assertEqual(s4.rtd_inst_saldo_30s, 140.0)
 
+    def test_profit_saldo_ocr_parser_window_deltas_antiglitch_and_fallback_priority(self):
+        from feeds.profit_saldo_ocr_collector import PlayerSaldoWindow, parse_saldo_ocr_words
+
+        # 1. Parser de palavras OCR com layout 2 colunas (Corretora + Vol. Qtd) e aliases OCR reais
+        words = [
+            {"t": "Corretora", "x": 290, "y": 20, "w": 130, "h": 24},
+            {"t": "Vol.", "x": 824, "y": 18, "w": 48, "h": 24},
+            {"t": "Qtd", "x": 887, "y": 18, "w": 50, "h": 28},
+            {"t": "BTG", "x": 91, "y": 70, "w": 45, "h": 24},
+            {"t": "22.829", "x": 1023, "y": 70, "w": 95, "h": 24},
+            {"t": "Merrill", "x": 92, "y": 215, "w": 80, "h": 24},
+            {"t": "7,821", "x": 1041, "y": 215, "w": 82, "h": 24},
+            {"t": "UBS", "x": 92, "y": 262, "w": 50, "h": 24},
+            {"t": "7.161", "x": 1041, "y": 262, "w": 82, "h": 24},
+            {"t": "-IP", "x": 92, "y": 310, "w": 30, "h": 24},
+            {"t": "Morgan", "x": 134, "y": 310, "w": 100, "h": 24},
+            {"t": "5.349", "x": 1042, "y": 310, "w": 82, "h": 24},
+            {"t": "Morgan", "x": 91, "y": 1415, "w": 100, "h": 24},
+            {"t": "-14.278", "x": 1011, "y": 1415, "w": 110, "h": 24},
+            {"t": "Goldman", "x": 92, "y": 1460, "w": 115, "h": 24},
+            {"t": "-32.076", "x": 1010, "y": 1460, "w": 110, "h": 24},
+        ]
+        parsed = parse_saldo_ocr_words(words, image_width=1137, row_y_tolerance=18)
+        self.assertEqual(
+            parsed,
+            {
+                "BTG": 22829,
+                "Merrill": 7821,
+                "UBS": 7161,
+                "JP Morgan": 5349,
+                "Morgan": -14278,
+                "Goldman": -32076,
+            },
+        )
+
+        # 2. PlayerSaldoWindow: deltas 15s e 30s exatos + proteção anti-glitch OCR
+        w = PlayerSaldoWindow(window_short_sec=15.0, window_long_sec=30.0)
+        t0 = 3_000_000.0
+        s0 = w.ingest_balances({"Goldman": -32000, "UBS": 7000, "BTG": 22000}, now_epoch=t0)
+        self.assertEqual(s0.flow_source, "SALDO_OCR")
+        self.assertEqual(s0.rtd_inst_saldo_15s, 0.0)
+        self.assertIn("OCR:", s0.rtd_players_ativos)
+
+        # t=+10s: Goldman vende -150 (-32150), UBS compra +50 (7050) -> líquido -100
+        s1 = w.ingest_balances({"Goldman": -32150, "UBS": 7050, "BTG": 22000}, now_epoch=t0 + 10.0)
+        self.assertEqual(s1.rtd_inst_saldo_15s, -100.0)
+        self.assertEqual(s1.rtd_inst_saldo_30s, -100.0)
+        self.assertIn("Goldman:-150", s1.rtd_players_ativos)
+        self.assertIn("UBS:+50", s1.rtd_players_ativos)
+
+        # t=+11s: glitch único de OCR (sinal '-' omitido -> Goldman +32150) deve ser descartado!
+        s_glitch = w.ingest_balances({"Goldman": 32150, "UBS": 7050, "BTG": 22000}, now_epoch=t0 + 11.0)
+        self.assertEqual(s_glitch.rtd_inst_saldo_15s, -100.0)
+
+        # t=+26s: variação de t=+10s sai de 15s mas segue em 30s; UBS compra +40 (7090) -> 15s=+40, 30s=-60
+        s2 = w.ingest_balances({"Goldman": -32150, "UBS": 7090, "BTG": 22000}, now_epoch=t0 + 26.0)
+        self.assertEqual(s2.rtd_inst_saldo_15s, 40.0)
+        self.assertEqual(s2.rtd_inst_saldo_30s, -60.0)
+
 
 class TestMarketOrderFastPathAndTelemetry(unittest.TestCase):
     def test_place_market_order_demo_fast_path_skips_order_check_and_blocks_real(self):

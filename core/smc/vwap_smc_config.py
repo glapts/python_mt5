@@ -164,6 +164,9 @@ class Fase1Config:
     rtd_window_long_sec: float = 30.0
     rtd_use_subprocess: bool = True
     rtd_topic_fallback_timeout_sec: float = 3.0
+    enable_profit_saldo_ocr: bool = True
+    saldo_ocr_poll_interval_ms: int = 1000
+    saldo_ocr_scale: int = 3
     roll_on_expiry_day: bool = False  # Opcional: rola WIN automaticamente no dia do vencimento (ex.: 16/12 -> WING27)
 
     # --- Janela e Latência MT5 ---
@@ -255,6 +258,9 @@ class Fase1Config:
             rtd_window_long_sec=_env_float("PROFIT_RTD_WIN_LONG_SEC", 30.0),
             rtd_use_subprocess=_env_bool("PROFIT_RTD_SUBPROCESS", True),
             rtd_topic_fallback_timeout_sec=_env_float("PROFIT_RTD_TOPIC_FALLBACK_SEC", 3.0),
+            enable_profit_saldo_ocr=_env_bool("ENABLE_PROFIT_SALDO_OCR", True),
+            saldo_ocr_poll_interval_ms=_env_int("PROFIT_SALDO_OCR_POLL_MS", 1000),
+            saldo_ocr_scale=_env_int("PROFIT_SALDO_OCR_SCALE", 3),
             roll_on_expiry_day=_env_bool("FASE1_ROLL_ON_EXPIRY_DAY", False),
             entry_start_demo=_env_hhmm("FASE1_ENTRY_START", dt_time(9, 3)),
             entry_end_demo=_env_hhmm("FASE1_ENTRY_END", dt_time(17, 0)),
