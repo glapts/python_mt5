@@ -501,6 +501,68 @@ class TestMT5MarketFeedAndIntegrations(unittest.TestCase):
         self.assertEqual(snap.agrsaldo, 85.0)
         self.assertIsNotNone(snap.med)
 
+    def test_clock_skew_does_not_flush_phantom_m1_micro_candles(self):
+        """
+        Regressão crítica: quando o relógio do Windows está ~2s atrás (ou até 5s à frente)
+        do servidor MT5, `flush_stale_minutes()` NÃO pode fechar prematuramente o novo candle
+        M1 recém-aberto e gerar múltiplos micro-candles duplicados na virada do minuto.
+        """
+        fake = _FakeMT5Client()
+        fake.add_symbol("WINZ26", last=163750.0, bid=163745.0, ask=163755.0)
+        fake.tick_streams["WINZ26"] = [
+            _make_tick(_wall_epoch_ms(2026, 12, 14, 14, 30, 10, 0), 163900.0, 20.0, DEFAULT_TICK_FLAG_SELL),
+            _make_tick(_wall_epoch_ms(2026, 12, 14, 14, 30, 59, 999), 163750.0, 15.0, DEFAULT_TICK_FLAG_SELL),
+        ]
+
+        provider = MT5Provider(config=MT5Config(default_symbol="WINZ26", enable_book=False), client=fake)
+        feed = MT5MarketFeed(
+            provider=provider,
+            enable_polling=False,
+            bootstrap_session=False,
+            enable_book=False,
+            stale_flush_grace_seconds=5.0,
+        )
+        candles: list[Candle] = []
+        feed.set_callbacks(on_candle=candles.append)
+        self.assertTrue(feed.connect())
+        self.assertTrue(feed.subscribe_symbol("WINZ26"))
+
+        # PC clock 2.1s atrás do servidor MT5
+        feed.poll_once(now=datetime(2026, 12, 14, 14, 30, 57, 800000, tzinfo=TZ_BRASILIA))
+        self.assertEqual(len(candles), 0)
+
+        # Ticks do minuto 14:31 chegam enquanto PC ainda marca 14:30:57.9 .. 14:30:59.5
+        fake.tick_streams["WINZ26"].append(_make_tick(_wall_epoch_ms(2026, 12, 14, 14, 31, 0, 18), 163745.0, 10.0, DEFAULT_TICK_FLAG_SELL))
+        feed.poll_once(now=datetime(2026, 12, 14, 14, 30, 57, 900000, tzinfo=TZ_BRASILIA))
+
+        fake.tick_streams["WINZ26"].append(_make_tick(_wall_epoch_ms(2026, 12, 14, 14, 31, 0, 800), 163765.0, 12.0, DEFAULT_TICK_FLAG_BUY))
+        feed.poll_once(now=datetime(2026, 12, 14, 14, 30, 58, 700000, tzinfo=TZ_BRASILIA))
+
+        fake.tick_streams["WINZ26"].append(_make_tick(_wall_epoch_ms(2026, 12, 14, 14, 31, 1, 500), 163780.0, 8.0, DEFAULT_TICK_FLAG_BUY))
+        feed.poll_once(now=datetime(2026, 12, 14, 14, 30, 59, 400000, tzinfo=TZ_BRASILIA))
+
+        # Deve ter fechado EXCLUSIVAMENTE o candle real 14:30->14:31 (zero micro-candles de 14:31!)
+        self.assertEqual(len(candles), 1)
+        self.assertEqual(candles[0].open_time, datetime(2026, 12, 14, 14, 30, 0, tzinfo=TZ_BRASILIA))
+        self.assertEqual(candles[0].close_time, datetime(2026, 12, 14, 14, 31, 0, tzinfo=TZ_BRASILIA))
+        self.assertEqual(candles[0].volume, 35.0)
+
+        # Clock skew oposto: PC adiantado em +3s (14:32:03) dentro da janela de graça (5s) NÃO fecha antes da hora
+        feed.poll_once(now=datetime(2026, 12, 14, 14, 32, 3, tzinfo=TZ_BRASILIA))
+        self.assertEqual(len(candles), 1)
+
+        # Passado 14:31 + 1m + 5s (14:32:06) sem ticks de 14:32: flush legítimo fecha 14:31->14:32 uma única vez
+        feed.poll_once(now=datetime(2026, 12, 14, 14, 32, 6, tzinfo=TZ_BRASILIA))
+        self.assertEqual(len(candles), 2)
+        self.assertEqual(candles[1].open_time, datetime(2026, 12, 14, 14, 31, 0, tzinfo=TZ_BRASILIA))
+        self.assertEqual(candles[1].close_time, datetime(2026, 12, 14, 14, 32, 0, tzinfo=TZ_BRASILIA))
+        self.assertEqual(candles[1].volume, 30.0)
+
+        # Tick tardio de 14:31 após despacho não pode reemitir 14:31->14:32
+        fake.tick_streams["WINZ26"].append(_make_tick(_wall_epoch_ms(2026, 12, 14, 14, 31, 59, 900), 163800.0, 5.0, DEFAULT_TICK_FLAG_BUY))
+        feed.poll_once(now=datetime(2026, 12, 14, 14, 32, 8, tzinfo=TZ_BRASILIA))
+        self.assertEqual(len(candles), 2)
+
     def test_reconnect_and_sp500_callback(self):
         fake = _FakeMT5Client()
         fake.add_symbol("WINZ26", last=170500.0, bid=170495.0, ask=170505.0)

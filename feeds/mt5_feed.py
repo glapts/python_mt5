@@ -116,6 +116,7 @@ class MT5MarketFeed(BaseMarketFeed):
         bootstrap_session: bool = True,
         tick_batch_size: int = 5000,
         max_catchup_batches: int = 5,
+        stale_flush_grace_seconds: float = 5.0,
     ):
         super().__init__(source_name="MetaTrader 5 (Native API)")
         self.provider = provider or MT5Provider(config=config)
@@ -131,6 +132,7 @@ class MT5MarketFeed(BaseMarketFeed):
         self.bootstrap_session = bootstrap_session
         self.tick_batch_size = max(100, int(tick_batch_size))
         self.max_catchup_batches = max(1, int(max_catchup_batches))
+        self.stale_flush_grace_seconds = max(0.0, float(stale_flush_grace_seconds))
 
         # Callbacks estendidos compatíveis com WinAnalysisAssistant e ScalperMT5Bridge
         self.on_symbol_candle_callback: Optional[Callable[[str, Candle], None]] = None
@@ -154,6 +156,7 @@ class MT5MarketFeed(BaseMarketFeed):
         self._session_acc: Dict[str, _SymbolSessionAccumulator] = {}
         self._active_1m_candles: Dict[str, Candle] = {}
         self._current_minute_tags: Dict[str, int] = {}
+        self._last_dispatched_m1_open: Dict[str, datetime] = {}
         self._last_book_signature: Dict[str, Tuple[Any, ...]] = {}
 
         self._running = False
@@ -550,51 +553,63 @@ class MT5MarketFeed(BaseMarketFeed):
             prev_tag = self._current_minute_tags.get(symbol)
             active = self._active_1m_candles.get(symbol)
             bar_open_time = ts.replace(second=0, microsecond=0)
+            last_disp_open = self._last_dispatched_m1_open.get(symbol)
 
             if prev_tag is None or active is None:
-                self._current_minute_tags[symbol] = min_tag
-                self._active_1m_candles[symbol] = Candle(
-                    timeframe=1,
-                    open_time=bar_open_time,
-                    close_time=ts,
-                    open=tk.last,
-                    high=tk.last,
-                    low=tk.last,
-                    close=tk.last,
-                    volume=float(tk.volume),
-                    trades_count=1,
-                    buy_volume=buy_qty,
-                    sell_volume=sell_qty,
-                    is_closed=False,
-                )
-            elif min_tag != prev_tag or active.open_time.date() != ts.date():
-                active.close_time = active.open_time + timedelta(minutes=1)
-                active.is_closed = True
-                closed_candle = active
-                self._current_minute_tags[symbol] = min_tag
-                self._active_1m_candles[symbol] = Candle(
-                    timeframe=1,
-                    open_time=bar_open_time,
-                    close_time=ts,
-                    open=tk.last,
-                    high=tk.last,
-                    low=tk.last,
-                    close=tk.last,
-                    volume=float(tk.volume),
-                    trades_count=1,
-                    buy_volume=buy_qty,
-                    sell_volume=sell_qty,
-                    is_closed=False,
-                )
+                # Nunca reabre/reemite um minuto M1 já fechado e despachado
+                if last_disp_open is None or bar_open_time > last_disp_open:
+                    self._current_minute_tags[symbol] = min_tag
+                    self._active_1m_candles[symbol] = Candle(
+                        timeframe=1,
+                        open_time=bar_open_time,
+                        close_time=ts,
+                        open=tk.last,
+                        high=tk.last,
+                        low=tk.last,
+                        close=tk.last,
+                        volume=float(tk.volume),
+                        trades_count=1,
+                        buy_volume=buy_qty,
+                        sell_volume=sell_qty,
+                        is_closed=False,
+                    )
             else:
-                active.high = max(active.high, tk.last)
-                active.low = min(active.low, tk.last)
-                active.close = tk.last
-                active.close_time = ts
-                active.volume += float(tk.volume)
-                active.buy_volume += buy_qty
-                active.sell_volume += sell_qty
-                active.trades_count += 1
+                active_date = active.open_time.date()
+                ts_date = ts.date()
+                is_newer_minute = (ts_date > active_date) or (ts_date == active_date and min_tag > prev_tag)
+                is_older_minute = (ts_date < active_date) or (ts_date == active_date and min_tag < prev_tag)
+
+                if is_older_minute:
+                    # Tick atrasado de minuto anterior: nunca fecha o candle mais novo em formação
+                    pass
+                elif is_newer_minute:
+                    active.close_time = active.open_time + timedelta(minutes=1)
+                    active.is_closed = True
+                    closed_candle = active
+                    self._current_minute_tags[symbol] = min_tag
+                    self._active_1m_candles[symbol] = Candle(
+                        timeframe=1,
+                        open_time=bar_open_time,
+                        close_time=ts,
+                        open=tk.last,
+                        high=tk.last,
+                        low=tk.last,
+                        close=tk.last,
+                        volume=float(tk.volume),
+                        trades_count=1,
+                        buy_volume=buy_qty,
+                        sell_volume=sell_qty,
+                        is_closed=False,
+                    )
+                else:
+                    active.high = max(active.high, tk.last)
+                    active.low = min(active.low, tk.last)
+                    active.close = tk.last
+                    active.close_time = ts
+                    active.volume += float(tk.volume)
+                    active.buy_volume += buy_qty
+                    active.sell_volume += sell_qty
+                    active.trades_count += 1
 
         if closed_candle is not None:
             self._dispatch_closed_candle(symbol, closed_candle)
@@ -672,15 +687,21 @@ class MT5MarketFeed(BaseMarketFeed):
         return processed
 
     def flush_stale_minutes(self, now: Optional[datetime] = None) -> List[Tuple[str, Candle]]:
-        """Fecha barras de `1m` cujo minuto já virou no relógio."""
+        """
+        Fecha barras de `1m` somente quando o relógio local ultrapassou o fechamento real
+        (`open_time + 1m + stale_flush_grace_seconds`).
+
+        Impede fechamento prematuro de micro-candles quando o relógio do Windows está
+        atrasado ou adiantado alguns segundos em relação ao servidor MT5 (clock skew).
+        """
         ref = ensure_brt(now or datetime.now(TZ_BRASILIA))
-        cur_tag = ref.hour * 60 + ref.minute
+        grace = timedelta(minutes=1, seconds=self.stale_flush_grace_seconds)
         closed_list: List[Tuple[str, Candle]] = []
 
         with self._lock:
-            for sym, prev_tag in list(self._current_minute_tags.items()):
+            for sym in list(self._current_minute_tags.keys()):
                 active = self._active_1m_candles.get(sym)
-                if active is not None and (cur_tag != prev_tag or active.open_time.date() != ref.date()):
+                if active is not None and ref >= (active.open_time + grace):
                     self._active_1m_candles.pop(sym, None)
                     self._current_minute_tags.pop(sym, None)
                     active.close_time = active.open_time + timedelta(minutes=1)
@@ -701,6 +722,12 @@ class MT5MarketFeed(BaseMarketFeed):
             self._dispatch_closed_candle(sym, candle)
 
     def _dispatch_closed_candle(self, ticker: str, candle: Candle) -> None:
+        if candle.timeframe == 1:
+            with self._lock:
+                prev_open = self._last_dispatched_m1_open.get(ticker)
+                if prev_open is not None and candle.open_time <= prev_open:
+                    return
+                self._last_dispatched_m1_open[ticker] = candle.open_time
         if self.on_symbol_candle_callback:
             try:
                 self.on_symbol_candle_callback(ticker, candle)
