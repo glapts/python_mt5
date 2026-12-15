@@ -449,10 +449,20 @@ def run_fase1_loop(
         cross_market_getter=get_orch_state if enable_cross_market_polling else None,
     )
 
+    fase_lbl = (
+        "FASE 2A (H41): VWAP/SMC ESTRUTURAL + PROFIT SALDO OCR SHADOW"
+        if fase1_cfg.enable_fase2a_h41
+        else "FASE 1: VWAP/SMC DETERMINÍSTICO + SHADOW LIMIT 2M + PROFIT RTD SHADOW"
+    )
+    h41_filters = (
+        f"TEND<={fase1_cfg.trend_max_dist_pts:.0f}pts (stretched_htf={fase1_cfg.allow_stretched_trend_with_htf}) | "
+        f"Block_FVG60M={fase1_cfg.block_htf_fvg_60m} | VWAP_SUST>={fase1_cfg.trend_min_vwap_sustained_bars}m"
+    )
     print(f"\n{ANSI_CYAN}{'=' * 88}{ANSI_RESET}")
-    print(f"{ANSI_BOLD}PYTHON_MT5 — FASE 1: VWAP/SMC DETERMINÍSTICO + SHADOW LIMIT 2M + PROFIT RTD SHADOW{ANSI_RESET}")
+    print(f"{ANSI_BOLD}PYTHON_MT5 — {fase_lbl}{ANSI_RESET}")
     print(f" Ativo / Modo    : {resolved_symbol} | {router.config.mode.value} | Contratos: {router.config.contracts} | Magic: {router.config.magic}")
     print(f" Payoff / Stop   : Alvo +{fase1_cfg.target_pts:.0f} pts | Stop {fase1_cfg.min_stop_pts:.0f}-{fase1_cfg.max_stop_pts:.0f} pts (Buffer +{fase1_cfg.stop_buffer_pts:.0f} pts)")
+    print(f" Filtros H41     : {h41_filters}")
     print(f" Janela Entradas : {router.config.entry_start.strftime('%H:%M')}-{router.config.entry_end.strftime('%H:%M')} BRT | NY Blackout: {'OFF' if router.config.disable_ny_blackout else 'ON'} | Max Stops: {router.config.max_daily_stops or 'OFF'}")
     print(f" Profit RTD      : {'SHADOW ON' if fase1_cfg.enable_profit_rtd_shadow else 'OFF'} | Saldo OCR Players: {'ON' if (fase1_cfg.enable_profit_rtd_shadow and fase1_cfg.enable_profit_saldo_ocr) else 'OFF'} (VETO={fase1_cfg.enable_profit_veto}, EXTENDER={fase1_cfg.enable_profit_target_extender})")
     print(f" Fast-Path MT5   : skip_order_check_on_market={router.config.skip_order_check_on_market} | Poll={fase1_cfg.poll_interval_ms}ms")

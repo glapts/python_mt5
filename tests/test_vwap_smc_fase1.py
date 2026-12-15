@@ -1290,5 +1290,99 @@ class TestPreflightHardeningAdjustments(unittest.TestCase):
             telemetry.close()
 
 
+class TestFase2AH41FeatureFlags(unittest.TestCase):
+    """Valida todas as feature flags estruturais da Fase 2A (perfil H41) sem afetar Fase 1."""
+
+    def test_profile_defaults_and_inviolable_shadow_rules(self):
+        # Default puro preserva 100% da Fase 1
+        f1 = Fase1Config()
+        self.assertFalse(f1.enable_fase2a_h41)
+        self.assertEqual(f1.target_pts, 175.0)
+        self.assertEqual(f1.entry_start_demo, dt_time(9, 3))
+        self.assertTrue(f1.allow_stretched_trend_with_htf)
+        self.assertFalse(f1.block_htf_fvg_60m)
+        self.assertEqual(f1.trend_min_vwap_sustained_bars, 1)
+
+        # Perfil H41 aplica exatamente os 5 critérios validados nos 47 pregões reais
+        f2a = Fase1Config().apply_fase2a_h41_profile(use_dedicated_telemetry=True)
+        self.assertTrue(f2a.enable_vwap_smc_fase1)
+        self.assertTrue(f2a.enable_fase2a_h41)
+        self.assertEqual(f2a.entry_start_demo, dt_time(10, 0))
+        self.assertEqual(f2a.entry_end_demo, dt_time(17, 0))
+        self.assertEqual(f2a.target_pts, 250.0)
+        self.assertEqual(f2a.trend_max_dist_pts, 350.0)
+        self.assertFalse(f2a.allow_stretched_trend_with_htf)
+        self.assertTrue(f2a.block_htf_fvg_60m)
+        self.assertEqual(f2a.trend_min_vwap_sustained_bars, 10)
+        # Players Americanos permanecem estritamente em Modo Sombra até Fase 2B
+        self.assertFalse(f2a.enable_profit_veto)
+        self.assertFalse(f2a.enable_profit_target_extender)
+        self.assertEqual(f2a.telemetry_csv_path.name, "fase2a_h41_sinais.csv")
+        self.assertEqual(f2a.telemetry_jsonl_path.name, "fase2a_h41_sinais.jsonl")
+
+    def test_h41_guards_stretched_trend_fvg60m_and_vwap_sustained(self):
+        from core.smc.htf_zone_service import HTFConfluenceResult
+
+        class _StubHTF:
+            def __init__(self, tag: str):
+                self.tag = tag
+            def on_m1_candle_closed(self, candle: Candle) -> None:
+                pass
+            def find_confluence(self, candle: Candle, direction: str, tolerance_pts: float = 40.0) -> HTFConfluenceResult:
+                if self.tag == "NONE":
+                    return HTFConfluenceResult(False, "NONE", "NONE")
+                return HTFConfluenceResult(True, self.tag, "FVG", timeframe=60 if "60M" in self.tag else 15)
+
+        def _run_trend_sell(cfg: Fase1Config, dist_below_vwap: float, htf_tag: str, sustained_below: int):
+            vt = VwapIntradayTracker(min_samples_for_sigma=5, sustained_bars_required=1)
+            eng = VwapSmcEngine(symbol="WINZ26", config=cfg, vwap_tracker=vt, htf_service=_StubHTF(htf_tag))
+            # Ancora VWAP em 175000 (com desvio-padrão ~150)
+            t0 = datetime(2026, 12, 15, 9, 1, tzinfo=TZ_BRASILIA)
+            for i in range(10):
+                p = 175150.0 if i % 2 == 0 else 174850.0
+                vt.update_sample(p, 100.0, t0 + timedelta(seconds=i))
+
+            # Warmup de 21 barras M1; últimas `sustained_below - 1` barras ficam abaixo da VWAP,
+            # e as anteriores ficam acima da VWAP para controlar exatamente `sustained_bars`!
+            base_px = 175000.0 - dist_below_vwap
+            above_count = max(0, 21 - max(1, sustained_below - 1))
+            for i in range(20):
+                if i < above_count:
+                    eng.on_candle_closed(_c1m(i, 175080, 175110, 175050, 175090, vol=1000.0), warmup_only=True)
+                else:
+                    eng.on_candle_closed(_c1m(i, base_px, base_px + 20, base_px - 20, base_px + 5, vol=1000.0), warmup_only=True)
+            # Barra 20 (anterior ao engolfo): bullish abaixo da VWAP
+            eng.on_candle_closed(_c1m(20, base_px, base_px + 30, base_px - 10, base_px + 25, vol=1000.0), warmup_only=True)
+            # Barra 21: engolfo estrito de baixa com volume >= 1.2x SMA(20) e stop ~70 pts
+            c21 = _c1m(21, base_px + 25, base_px + 35, base_px - 35, base_px - 25, vol=1600.0)
+            return eng.on_candle_closed(c21, warmup_only=False)
+
+        # 1. TENDENCIA_VWAP esticado (420 pts > 350) COM FVG_15M:
+        #    Fase 1 permite; Fase 2A (H41) bloqueia com TENDENCIA_ESTICADA_H41!
+        cfg_f1 = Fase1Config(enable_htf_confluence_filter=True)
+        sig_f1 = _run_trend_sell(cfg_f1, dist_below_vwap=420.0, htf_tag="FVG_15M", sustained_below=15)
+        self.assertEqual(sig_f1[0].decisao, "EXECUTADO_MERCADO")
+
+        cfg_h41 = Fase1Config(enable_htf_confluence_filter=True).apply_fase2a_h41_profile()
+        sig_h41_stretch = _run_trend_sell(cfg_h41, dist_below_vwap=420.0, htf_tag="FVG_15M", sustained_below=15)
+        self.assertEqual(sig_h41_stretch[0].decisao, "SKIP_ZONA_PROIBIDA")
+        self.assertIn("TENDENCIA_ESTICADA_H41", sig_h41_stretch[0].motivo_decisao)
+
+        # 2. TENDENCIA_VWAP <= 350 pts (200 pts) COM FVG_60M: H41 bloqueia com BLOQUEIO_IMA_FVG_60M!
+        sig_h41_fvg60 = _run_trend_sell(cfg_h41, dist_below_vwap=200.0, htf_tag="FVG_60M", sustained_below=15)
+        self.assertEqual(sig_h41_fvg60[0].decisao, "SKIP_ZONA_PROIBIDA")
+        self.assertIn("BLOQUEIO_IMA_FVG_60M", sig_h41_fvg60[0].motivo_decisao)
+
+        # 3. TENDENCIA_VWAP <= 350 pts (200 pts) com apenas 4 candles abaixo da VWAP (< 10m): H41 bloqueia!
+        sig_h41_chop = _run_trend_sell(cfg_h41, dist_below_vwap=200.0, htf_tag="FVG_15M", sustained_below=4)
+        self.assertEqual(sig_h41_chop[0].decisao, "SKIP_ZONA_PROIBIDA")
+        self.assertIn("VWAP_CHOP_SUSTAINED", sig_h41_chop[0].motivo_decisao)
+
+        # 4. TENDENCIA_VWAP <= 350 pts (200 pts), FVG_15M (não 60M), sustained >= 10m: EXECUTA com TP +250 pts!
+        sig_h41_ok = _run_trend_sell(cfg_h41, dist_below_vwap=200.0, htf_tag="FVG_15M", sustained_below=12)
+        self.assertEqual(sig_h41_ok[0].decisao, "EXECUTADO_MERCADO")
+        self.assertEqual(sig_h41_ok[0].tp_pontos, 250.0)
+
+
 if __name__ == "__main__":
     unittest.main()

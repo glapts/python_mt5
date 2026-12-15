@@ -108,10 +108,16 @@ def main() -> int:
     parser.add_argument("--paper-trades-csv", type=str, default=None, help="Arquivo CSV append-only de trades simulados em PAPER_LIVE")
     parser.add_argument("--confirm-real", action="store_true", help="Confirmação obrigatória junto com MT5_ALLOW_REAL_TRADING=true para REAL_1CT")
     parser.add_argument("--fase1", action="store_true", help="Habilita motor VWAP/SMC + Shadow Limit 2m + Profit RTD Shadow da Fase 1 (feature flag)")
-    parser.add_argument("--rtd-shadow", action="store_true", help="Ativa coletor isolado Profit RTD em modo sombra (requer --fase1 ou ENABLE_VWAP_SMC_FASE1=true)")
+    parser.add_argument("--fase2a", action="store_true", help="Habilita perfil estrutural Fase 2A (H41: 10h-17h, TP +250, TEND<=350, sem FVG_60M, VWAP_SUST>=10m)")
+    parser.add_argument("--rtd-shadow", action="store_true", help="Ativa coletor isolado Profit RTD em modo sombra (requer --fase1/--fase2a ou ENABLE_VWAP_SMC_FASE1=true)")
     args = parser.parse_args()
 
-    fase1_cfg = Fase1Config.from_env(enabled_override=(True if args.fase1 else None))
+    fase1_cfg = Fase1Config.from_env(
+        enabled_override=(True if (args.fase1 or args.fase2a) else None),
+        fase2a_h41_override=(True if args.fase2a else None),
+    )
+    if args.fase2a:
+        fase1_cfg.apply_fase2a_h41_profile(use_dedicated_telemetry=True)
     if args.rtd_shadow:
         fase1_cfg.enable_profit_rtd_shadow = True
 

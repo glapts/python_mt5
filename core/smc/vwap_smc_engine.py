@@ -475,9 +475,19 @@ class VwapSmcEngine:
                 blocked_reason = (
                     f"ESTICADO_CONTRA_TENDENCIA (|dist|={abs_dist:.0f} >= {self.config.stretch_min_pts:.0f} pts)"
                 )
-            elif abs_dist > self.config.trend_max_dist_pts and not htf_trend.has_confluence:
+            elif abs_dist > self.config.trend_max_dist_pts and (
+                not self.config.allow_stretched_trend_with_htf or not htf_trend.has_confluence
+            ):
                 blocked_reason = (
-                    f"FORA_ZONA_VWAP_SEM_HTF (|dist|={abs_dist:.0f} > {self.config.trend_max_dist_pts:.0f} pts)"
+                    f"TENDENCIA_ESTICADA_H41 (|dist|={abs_dist:.0f} > {self.config.trend_max_dist_pts:.0f} pts)"
+                    if not self.config.allow_stretched_trend_with_htf
+                    else f"FORA_ZONA_VWAP_SEM_HTF (|dist|={abs_dist:.0f} > {self.config.trend_max_dist_pts:.0f} pts)"
+                )
+            elif self.config.block_htf_fvg_60m and htf_trend.tag == "FVG_60M":
+                blocked_reason = "BLOQUEIO_IMA_FVG_60M (H41)"
+            elif vwap_snap.sustained_bars < self.config.trend_min_vwap_sustained_bars:
+                blocked_reason = (
+                    f"VWAP_CHOP_SUSTAINED ({vwap_snap.sustained_bars} < {self.config.trend_min_vwap_sustained_bars}m)"
                 )
 
             sig = self._build_signal(
@@ -526,6 +536,8 @@ class VwapSmcEngine:
                 )
             elif self.config.enable_htf_confluence_filter and not htf_ret.has_confluence:
                 blocked_reason = "RETORNO_SEM_CONFLUENCIA_HTF"
+            elif self.config.block_htf_fvg_60m and htf_ret.tag == "FVG_60M":
+                blocked_reason = "BLOQUEIO_IMA_FVG_60M (H41)"
 
             sig = self._build_signal(
                 curr=candle,

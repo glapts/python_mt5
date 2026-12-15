@@ -109,17 +109,23 @@ class Fase1Config:
 
     # --- Feature Flags Principais ---
     enable_vwap_smc_fase1: bool = False
+    enable_fase2a_h41: bool = False  # Perfil estrutural H41 validado em 47 pregões reais (IS+OOS)
     enable_market_order_fast_path: bool = True
     skip_order_check_on_market: bool = True
     enable_htf_confluence_filter: bool = True
     enable_shadow_limit_2m: bool = True
     enable_profit_rtd_shadow: bool = False
-    # Fase 1: estritamente modo sombra (nunca vetam nem estendem alvo na Fase 1)
+    # Fase 1 / Fase 2A: Profit RTD / Saldo OCR seguem estritamente em modo sombra (até validação Fase 2B)
     enable_profit_veto: bool = False
     enable_profit_target_extender: bool = False
-    # Modo DEMO / PAPER_LIVE Fase 1: pregão inteiro sem viés de horário ou veto cross-market
+    # Modo DEMO / PAPER_LIVE: pregão sem desligamento precoce ou veto cross-market
     full_session_demo: bool = True
     allow_cross_market_veto: bool = False
+
+    # --- Filtros Estruturais Modulares Fase 2A (defaults preservam 100% da Fase 1) ---
+    allow_stretched_trend_with_htf: bool = True   # False na H41: corta TENDENCIA_VWAP > trend_max_dist_pts (350 pts)
+    block_htf_fvg_60m: bool = False               # True na H41: bloqueia entradas contra ímã FVG_60M
+    trend_min_vwap_sustained_bars: int = 1        # 10 na H41: exige >=10 candles M1 do mesmo lado da VWAP em TENDENCIA_VWAP
 
     # --- Payoff e Corredor de Stop (Seções 1 e 5) ---
     target_pts: float = 175.0
@@ -195,33 +201,90 @@ class Fase1Config:
         self.stretch_min_pts = max(0.0, float(self.stretch_min_pts))
         self.stretch_min_sigma = max(0.1, float(self.stretch_min_sigma))
         self.vwap_sustained_bars = max(1, int(self.vwap_sustained_bars))
+        self.trend_min_vwap_sustained_bars = max(1, int(self.trend_min_vwap_sustained_bars))
         self.shadow_limit_ttl_seconds = max(10, int(self.shadow_limit_ttl_seconds))
         self.shadow_limit_invalidate_favor_pts = max(5.0, float(self.shadow_limit_invalidate_favor_pts))
         self.poll_interval_ms = max(25, int(self.poll_interval_ms))
         self.telemetry_csv_path = Path(self.telemetry_csv_path)
         self.telemetry_jsonl_path = Path(self.telemetry_jsonl_path)
-        # Garantia inviolável da Fase 1 (Seção 3.2)
+        # Garantia inviolável das Fases 1 e 2A (Profit RTD / Saldo OCR permanecem em modo sombra até Fase 2B)
         self.enable_profit_veto = False
         self.enable_profit_target_extender = False
 
+    def apply_fase2a_h41_profile(self, *, use_dedicated_telemetry: bool = True) -> "Fase1Config":
+        """
+        Aplica o perfil estrutural Fase 2A (H41) validado nos 47 pregões reais (Out+Nov IS e Dez OOS):
+          - Janela de entradas: 10:00-17:00 BRT (neutraliza assimetria 09h-10h)
+          - Payoff: Alvo +250 pts / Stop técnico 60-150 pts (Buffer +20 pts)
+          - TENDENCIA_VWAP estritamente <= 350 pts da VWAP (`allow_stretched_trend_with_htf=False`)
+          - Bloqueio de ímã `FVG_60M` (`block_htf_fvg_60m=True`)
+          - Anti-chop VWAP: >= 10 candles M1 sustentados do mesmo lado da VWAP em TENDENCIA_VWAP
+          - Players Americanos (`SALDO_OCR` / RTD) permanecem em Modo Sombra (VETO=False)
+        """
+        self.enable_vwap_smc_fase1 = True
+        self.enable_fase2a_h41 = True
+        self.entry_start_demo = dt_time(10, 0)
+        self.entry_end_demo = dt_time(17, 0)
+        self.target_pts = 250.0
+        self.trend_max_dist_pts = 350.0
+        self.allow_stretched_trend_with_htf = False
+        self.block_htf_fvg_60m = True
+        self.trend_min_vwap_sustained_bars = 10
+        self.enable_profit_veto = False
+        self.enable_profit_target_extender = False
+        if use_dedicated_telemetry:
+            default_f1_csv = PROJECT_ROOT / "data" / "fase1_vwap_smc_sinais.csv"
+            default_f1_jsonl = PROJECT_ROOT / "data" / "fase1_vwap_smc_sinais.jsonl"
+            if self.telemetry_csv_path == default_f1_csv:
+                self.telemetry_csv_path = PROJECT_ROOT / "data" / "fase2a_h41_sinais.csv"
+            if self.telemetry_jsonl_path == default_f1_jsonl:
+                self.telemetry_jsonl_path = PROJECT_ROOT / "data" / "fase2a_h41_sinais.jsonl"
+        return self
+
     @classmethod
-    def from_env(cls, env_path: Optional[Path] = None, enabled_override: Optional[bool] = None) -> "Fase1Config":
+    def from_env(
+        cls,
+        env_path: Optional[Path] = None,
+        enabled_override: Optional[bool] = None,
+        fase2a_h41_override: Optional[bool] = None,
+    ) -> "Fase1Config":
         _load_dotenv_local(env_path)
 
+        fase2a_h41 = (
+            _env_bool("ENABLE_FASE2A_H41", False)
+            if fase2a_h41_override is None
+            else bool(fase2a_h41_override)
+        )
+        enabled = (
+            (_env_bool("ENABLE_VWAP_SMC_FASE1", False) or fase2a_h41)
+            if enabled_override is None
+            else bool(enabled_override)
+        )
+
+        default_csv_name = "fase2a_h41_sinais.csv" if fase2a_h41 else "fase1_vwap_smc_sinais.csv"
+        default_jsonl_name = "fase2a_h41_sinais.jsonl" if fase2a_h41 else "fase1_vwap_smc_sinais.jsonl"
+
         csv_raw = os.getenv("FASE1_TELEMETRY_CSV_PATH", "").strip()
-        csv_path = Path(csv_raw) if csv_raw else (PROJECT_ROOT / "data" / "fase1_vwap_smc_sinais.csv")
+        csv_path = Path(csv_raw) if csv_raw else (PROJECT_ROOT / "data" / default_csv_name)
         if not csv_path.is_absolute():
             csv_path = PROJECT_ROOT / csv_path
 
         jsonl_raw = os.getenv("FASE1_TELEMETRY_JSONL_PATH", "").strip()
-        jsonl_path = Path(jsonl_raw) if jsonl_raw else (PROJECT_ROOT / "data" / "fase1_vwap_smc_sinais.jsonl")
+        jsonl_path = Path(jsonl_raw) if jsonl_raw else (PROJECT_ROOT / "data" / default_jsonl_name)
         if not jsonl_path.is_absolute():
             jsonl_path = PROJECT_ROOT / jsonl_path
 
-        enabled = _env_bool("ENABLE_VWAP_SMC_FASE1", False) if enabled_override is None else bool(enabled_override)
+        # Defaults dinâmicos: preservam 100% da Fase 1 quando ENABLE_FASE2A_H41=false,
+        # e aplicam H41 automaticamente quando ENABLE_FASE2A_H41=true (ou --fase2a).
+        def_target = 250.0 if fase2a_h41 else 175.0
+        def_entry_start = dt_time(10, 0) if fase2a_h41 else dt_time(9, 3)
+        def_allow_stretched = (not fase2a_h41)
+        def_block_fvg60 = fase2a_h41
+        def_trend_sust = 10 if fase2a_h41 else 1
 
         return cls(
             enable_vwap_smc_fase1=enabled,
+            enable_fase2a_h41=fase2a_h41,
             enable_market_order_fast_path=_env_bool("ENABLE_MARKET_ORDER_FAST_PATH", True),
             skip_order_check_on_market=_env_bool("FASE1_SKIP_ORDER_CHECK_ON_MARKET", True),
             enable_htf_confluence_filter=_env_bool("ENABLE_HTF_CONFLUENCE_FILTER", True),
@@ -231,7 +294,10 @@ class Fase1Config:
             enable_profit_target_extender=False,
             full_session_demo=_env_bool("FASE1_FULL_SESSION_DEMO", True),
             allow_cross_market_veto=_env_bool("FASE1_CROSS_MARKET_VETO", False),
-            target_pts=_env_float("FASE1_TARGET_PTS", 175.0),
+            allow_stretched_trend_with_htf=_env_bool("FASE1_ALLOW_STRETCHED_TREND_HTF", def_allow_stretched),
+            block_htf_fvg_60m=_env_bool("FASE1_BLOCK_HTF_FVG_60M", def_block_fvg60),
+            trend_min_vwap_sustained_bars=_env_int("FASE1_TREND_MIN_VWAP_SUSTAINED_BARS", def_trend_sust),
+            target_pts=_env_float("FASE1_TARGET_PTS", def_target),
             max_stop_pts=_env_float("FASE1_MAX_STOP_PTS", 150.0),
             min_stop_pts=_env_float("FASE1_MIN_STOP_PTS", 60.0),
             adjust_short_stop_to_min=_env_bool("FASE1_ADJUST_SHORT_STOP_TO_MIN", True),
@@ -262,7 +328,7 @@ class Fase1Config:
             saldo_ocr_poll_interval_ms=_env_int("PROFIT_SALDO_OCR_POLL_MS", 1000),
             saldo_ocr_scale=_env_int("PROFIT_SALDO_OCR_SCALE", 3),
             roll_on_expiry_day=_env_bool("FASE1_ROLL_ON_EXPIRY_DAY", False),
-            entry_start_demo=_env_hhmm("FASE1_ENTRY_START", dt_time(9, 3)),
+            entry_start_demo=_env_hhmm("FASE1_ENTRY_START", def_entry_start),
             entry_end_demo=_env_hhmm("FASE1_ENTRY_END", dt_time(17, 0)),
             poll_interval_ms=_env_int("FASE1_POLL_INTERVAL_MS", 50),
             telemetry_csv_path=csv_path,
