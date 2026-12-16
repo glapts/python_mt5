@@ -130,6 +130,8 @@ class Fase1Config:
     # --- Payoff e Corredor de Stop (Seções 1 e 5) ---
     target_pts: float = 175.0
     max_stop_pts: float = 150.0
+    morning_max_stop_pts: Optional[float] = None  # Opcional (H41 adaptativo): teto de stop matinal (< morning_max_stop_until)
+    morning_max_stop_until: dt_time = dt_time(13, 0)
     min_stop_pts: float = 60.0
     adjust_short_stop_to_min: bool = True
     stop_buffer_pts: float = 20.0
@@ -191,6 +193,9 @@ class Fase1Config:
             raise ValueError(f"engulf_mode inválido: {self.engulf_mode!r}. Use 'STRICT' ou 'BODY'.")
         self.target_pts = max(5.0, float(self.target_pts))
         self.max_stop_pts = max(5.0, float(self.max_stop_pts))
+        if self.morning_max_stop_pts is not None:
+            val_m = float(self.morning_max_stop_pts)
+            self.morning_max_stop_pts = max(5.0, val_m) if val_m > 0.0 else None
         self.min_stop_pts = max(5.0, float(self.min_stop_pts))
         self.stop_buffer_pts = max(0.0, float(self.stop_buffer_pts))
         self.tick_size = max(0.01, float(self.tick_size))
@@ -211,11 +216,27 @@ class Fase1Config:
         self.enable_profit_veto = False
         self.enable_profit_target_extender = False
 
+    def effective_max_stop_pts(self, ref_time: Optional[dt_time] = None) -> float:
+        """
+        Retorna o teto efetivo de stop estrutural para o horário BRT informado.
+        Quando `morning_max_stop_pts` está ativo (perfil H41 adaptativo), usa o teto
+        matinal (`200 pts`) antes de `morning_max_stop_until` (`13:00`) e `max_stop_pts`
+        (`150 pts`) a partir desse horário, acompanhando a curva de volatilidade B3.
+        """
+        if (
+            self.morning_max_stop_pts is not None
+            and self.morning_max_stop_pts > 0.0
+            and ref_time is not None
+            and ref_time < self.morning_max_stop_until
+        ):
+            return float(self.morning_max_stop_pts)
+        return float(self.max_stop_pts)
+
     def apply_fase2a_h41_profile(self, *, use_dedicated_telemetry: bool = True) -> "Fase1Config":
         """
-        Aplica o perfil estrutural Fase 2A (H41) validado nos 47 pregões reais (Out+Nov IS e Dez OOS):
+        Aplica o perfil estrutural Fase 2A (H41 Adaptativo) validado nos 47 pregões reais (Out+Nov IS e Dez OOS):
           - Janela de entradas: 10:00-17:00 BRT (neutraliza assimetria 09h-10h)
-          - Payoff: Alvo +250 pts / Stop técnico 60-150 pts (Buffer +20 pts)
+          - Payoff: Alvo +300 pts / Stop adaptativo 60-200 pts (<13:00) e 60-150 pts (>=13:00) (Buffer +20 pts)
           - TENDENCIA_VWAP estritamente <= 350 pts da VWAP (`allow_stretched_trend_with_htf=False`)
           - Bloqueio de ímã `FVG_60M` (`block_htf_fvg_60m=True`)
           - Anti-chop VWAP: >= 10 candles M1 sustentados do mesmo lado da VWAP em TENDENCIA_VWAP
@@ -225,7 +246,10 @@ class Fase1Config:
         self.enable_fase2a_h41 = True
         self.entry_start_demo = dt_time(10, 0)
         self.entry_end_demo = dt_time(17, 0)
-        self.target_pts = 250.0
+        self.target_pts = 300.0
+        self.max_stop_pts = 150.0
+        self.morning_max_stop_pts = 200.0
+        self.morning_max_stop_until = dt_time(13, 0)
         self.trend_max_dist_pts = 350.0
         self.allow_stretched_trend_with_htf = False
         self.block_htf_fvg_60m = True
@@ -275,8 +299,19 @@ class Fase1Config:
             jsonl_path = PROJECT_ROOT / jsonl_path
 
         # Defaults dinâmicos: preservam 100% da Fase 1 quando ENABLE_FASE2A_H41=false,
-        # e aplicam H41 automaticamente quando ENABLE_FASE2A_H41=true (ou --fase2a).
-        def_target = 250.0 if fase2a_h41 else 175.0
+        # e aplicam H41 adaptativo automaticamente quando ENABLE_FASE2A_H41=true (ou --fase2a).
+        def_target = 300.0 if fase2a_h41 else 175.0
+        def_morning_max_stop: Optional[float] = 200.0 if fase2a_h41 else None
+        raw_morning_sl = os.getenv("FASE1_MORNING_MAX_STOP_PTS", "").strip()
+        if raw_morning_sl:
+            try:
+                parsed_m = float(raw_morning_sl.replace(",", "."))
+                morning_max_stop: Optional[float] = parsed_m if parsed_m > 0.0 else None
+            except ValueError:
+                morning_max_stop = def_morning_max_stop
+        else:
+            morning_max_stop = def_morning_max_stop
+
         def_entry_start = dt_time(10, 0) if fase2a_h41 else dt_time(9, 3)
         def_allow_stretched = (not fase2a_h41)
         def_block_fvg60 = fase2a_h41
@@ -299,6 +334,8 @@ class Fase1Config:
             trend_min_vwap_sustained_bars=_env_int("FASE1_TREND_MIN_VWAP_SUSTAINED_BARS", def_trend_sust),
             target_pts=_env_float("FASE1_TARGET_PTS", def_target),
             max_stop_pts=_env_float("FASE1_MAX_STOP_PTS", 150.0),
+            morning_max_stop_pts=morning_max_stop,
+            morning_max_stop_until=_env_hhmm("FASE1_MORNING_MAX_STOP_UNTIL", dt_time(13, 0)),
             min_stop_pts=_env_float("FASE1_MIN_STOP_PTS", 60.0),
             adjust_short_stop_to_min=_env_bool("FASE1_ADJUST_SHORT_STOP_TO_MIN", True),
             stop_buffer_pts=_env_float("FASE1_STOP_BUFFER_PTS", 20.0),

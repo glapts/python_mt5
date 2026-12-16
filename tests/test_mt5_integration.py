@@ -563,6 +563,62 @@ class TestMT5MarketFeedAndIntegrations(unittest.TestCase):
         feed.poll_once(now=datetime(2026, 12, 14, 14, 32, 8, tzinfo=TZ_BRASILIA))
         self.assertEqual(len(candles), 2)
 
+    def test_pre_open_trade_callback_keeps_vwap_synced_without_double_counting(self):
+        """
+        Regressão: iniciando antes das 09:00 com `ignore_pre_open_trades=True` e corte `09:03`,
+        negócios entre `09:00:00` e `09:02:59` devem alimentar `on_pre_open_trade_callback`
+        (para sincronizar `VwapIntradayTracker` com a VWAP oficial), sem disparar `on_trade`
+        ou candles M1 antes das `09:03` e sem duplicar ticks a partir das `09:03`.
+        """
+        from core.smc.vwap_intraday_tracker import VwapIntradayTracker
+
+        fake = _FakeMT5Client()
+        fake.add_symbol("WINZ26", last=164000.0, bid=163995.0, ask=164005.0)
+        fake.tick_streams["WINZ26"] = [
+            # Antes da abertura oficial 09:00 -> ignorado no callback pré-abertura
+            _make_tick(_wall_epoch_ms(2026, 12, 15, 8, 59, 50), 163000.0, 100.0, DEFAULT_TICK_FLAG_BUY),
+            # Entre 09:00 e 09:03 -> entra na VWAP via pre_open callback, mas não entra em on_trade/candles
+            _make_tick(_wall_epoch_ms(2026, 12, 15, 9, 0, 15), 164000.0, 100.0, DEFAULT_TICK_FLAG_BUY),
+            _make_tick(_wall_epoch_ms(2026, 12, 15, 9, 1, 30), 164200.0, 100.0, DEFAULT_TICK_FLAG_BUY),
+            # A partir das 09:03 -> entra apenas em on_trade (não chama pre_open callback)
+            _make_tick(_wall_epoch_ms(2026, 12, 15, 9, 3, 5), 164400.0, 200.0, DEFAULT_TICK_FLAG_SELL),
+        ]
+
+        provider = MT5Provider(config=MT5Config(default_symbol="WINZ26", enable_book=False), client=fake)
+        feed = MT5MarketFeed(
+            provider=provider,
+            market_open_time=dt_time(9, 3),
+            ignore_pre_open_trades=True,
+            enable_polling=False,
+            bootstrap_session=False,
+            enable_book=False,
+        )
+        tracker = VwapIntradayTracker()
+        pre_open_calls: list[tuple[float, float]] = []
+        regular_trades = []
+
+        def on_pre_open(px: float, vol: float, ts: datetime) -> None:
+            pre_open_calls.append((px, vol))
+            tracker.update_sample(px, vol, ts, source="MT5_TICKS")
+
+        def on_trade(tr) -> None:
+            regular_trades.append(tr)
+            tracker.update_sample(tr.price, float(tr.quantity), tr.timestamp, source="MT5_TICKS")
+
+        feed.set_callbacks(on_trade=on_trade)
+        feed.set_pre_open_trade_callback(on_pre_open)
+        self.assertTrue(feed.connect())
+        self.assertTrue(feed.subscribe_symbol("WINZ26"))
+
+        feed.poll_once(now=datetime(2026, 12, 15, 9, 3, 10, tzinfo=TZ_BRASILIA))
+
+        # Exatamente os 2 negócios de 09:00-09:02 no callback pré-abertura e 1 negócio >=09:03 em on_trade
+        self.assertEqual(pre_open_calls, [(164000.0, 100.0), (164200.0, 100.0)])
+        self.assertEqual(len(regular_trades), 1)
+        self.assertEqual(tracker.samples_count, 3)
+        # VWAP ponderada esperada: (164000*100 + 164200*100 + 164400*200) / 400 = 164250.0
+        self.assertAlmostEqual(tracker.vwap or 0.0, 164250.0, places=4)
+
     def test_reconnect_and_sp500_callback(self):
         fake = _FakeMT5Client()
         fake.add_symbol("WINZ26", last=170500.0, bid=170495.0, ask=170505.0)

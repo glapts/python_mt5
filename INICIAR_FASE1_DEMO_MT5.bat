@@ -9,8 +9,8 @@ if exist "%PROJECT_DIR%\.venv\Scripts\python.exe" set "PY=%PROJECT_DIR%\.venv\Sc
 echo ===============================================================================
 echo   PYTHON_MT5 - FASE 2A (H41): VWAP/SMC ESTRUTURAL + PROFIT SALDO OCR SHADOW
 echo   - Trava Fisica : DEMO_ONLY (bloqueia na hora se detectar conta REAL/PRD)
-echo   - Perfil H41   : TEND<=350 pts / SEM FVG_60M / VWAP_SUST>=10m
-echo   - Payoff       : Alvo +250 pts / Stop tecnico 60-150 pts (Buffer +20 pts)
+echo   - Perfil H41   : TEND^<=350 pts / SEM FVG_60M / VWAP_SUST^>=10m
+echo   - Payoff       : Alvo +300 pts / Stop 60-200 (^<13h) e 60-150 (^>=13h) +20 buf
 echo   - Janela DEMO  : 10:00-17:00 BRT (zeragem compulsoria 17:55) / 5 contratos
 echo   - Profit Shadow: SALDO_OCR + RTD (MODO SOMBRA: VETO=False / EXTENDER=False)
 echo   - Telemetria   : data\fase2a_h41_sinais.csv e .jsonl

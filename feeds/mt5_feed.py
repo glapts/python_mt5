@@ -137,6 +137,7 @@ class MT5MarketFeed(BaseMarketFeed):
         # Callbacks estendidos compatíveis com WinAnalysisAssistant e ScalperMT5Bridge
         self.on_symbol_candle_callback: Optional[Callable[[str, Candle], None]] = None
         self.on_sp500_callback: Optional[Callable[[float, datetime, str], None]] = None
+        self.on_pre_open_trade_callback: Optional[Callable[[float, float, datetime], None]] = None
         self._sp500_symbol: Optional[str] = None
         self._last_sp500_price: Optional[float] = None
         self._last_sp500_time: Optional[datetime] = None
@@ -170,6 +171,17 @@ class MT5MarketFeed(BaseMarketFeed):
     def set_sp500_callback(self, callback: Callable[[float, datetime, str], None]) -> None:
         """Registra callback para ticks de preço do contrato S&P 500 (WSP)."""
         self.on_sp500_callback = callback
+
+    def set_pre_open_trade_callback(
+        self,
+        callback: Optional[Callable[[float, float, datetime], None]],
+    ) -> None:
+        """
+        Registra callback opcional para negócios ocorridos entre o início da sessão
+        (`09:00`) e o corte pós-leilão (`open_cutoff`, ex.: `09:03`), permitindo manter
+        `VwapIntradayTracker` sincronizado com a VWAP oficial mesmo ao iniciar antes das 09h.
+        """
+        self.on_pre_open_trade_callback = callback
 
     def set_sp500_symbol(self, symbol: str) -> None:
         """Define o ticker do S&P 500 monitorado em paralelo pelo loop de polling."""
@@ -514,6 +526,15 @@ class MT5MarketFeed(BaseMarketFeed):
         if self.ignore_pre_open_trades:
             open_cutoff = self.user_market_open_time or default_open_cutoff_for_ticker(symbol)
             if ts.time() < open_cutoff:
+                if (
+                    self.on_pre_open_trade_callback
+                    and symbol == self.primary_symbol
+                    and ts.time() >= default_session_start_for_ticker(symbol)
+                ):
+                    try:
+                        self.on_pre_open_trade_callback(float(tk.last), float(tk.volume), ts)
+                    except Exception as exc:
+                        logger.warning("Erro em on_pre_open_trade_callback(%s): %s", symbol, exc)
                 return
 
         self.health.last_event_time = ts

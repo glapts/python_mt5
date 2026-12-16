@@ -108,7 +108,7 @@ def main() -> int:
     parser.add_argument("--paper-trades-csv", type=str, default=None, help="Arquivo CSV append-only de trades simulados em PAPER_LIVE")
     parser.add_argument("--confirm-real", action="store_true", help="Confirmação obrigatória junto com MT5_ALLOW_REAL_TRADING=true para REAL_1CT")
     parser.add_argument("--fase1", action="store_true", help="Habilita motor VWAP/SMC + Shadow Limit 2m + Profit RTD Shadow da Fase 1 (feature flag)")
-    parser.add_argument("--fase2a", action="store_true", help="Habilita perfil estrutural Fase 2A (H41: 10h-17h, TP +250, TEND<=350, sem FVG_60M, VWAP_SUST>=10m)")
+    parser.add_argument("--fase2a", action="store_true", help="Habilita perfil estrutural Fase 2A (H41 adaptativo: 10h-17h, TP +300, Stop 60-200 <13h / 60-150 >=13h, TEND<=350, sem FVG_60M, VWAP_SUST>=10m)")
     parser.add_argument("--rtd-shadow", action="store_true", help="Ativa coletor isolado Profit RTD em modo sombra (requer --fase1/--fase2a ou ENABLE_VWAP_SMC_FASE1=true)")
     args = parser.parse_args()
 

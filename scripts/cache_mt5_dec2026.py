@@ -48,9 +48,9 @@ def main() -> int:
 
     try:
         assert mt5.symbol_select(SYMBOL, True), f"Não foi possível selecionar {SYMBOL}"
-        # Warmup HTF / M1 de novembro -> 14/dez/2026
+        # Warmup HTF / M1 de novembro -> 15/dez/2026 (último pregão integral de WINZ26)
         start_ctx = datetime(2026, 11, 15, 0, 0, tzinfo=timezone.utc)
-        end_ctx = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
+        end_ctx = datetime(2026, 12, 16, 0, 0, tzinfo=timezone.utc)
 
         win_m1_all = mt5.copy_rates_range(SYMBOL, mt5.TIMEFRAME_M1, datetime(2026, 11, 25, 0, 0, tzinfo=timezone.utc), end_ctx)
         if win_m1_all is None or len(win_m1_all) == 0:
@@ -70,10 +70,10 @@ def main() -> int:
             f"H1={len(ctx_arrays['win_h1']):,} | D1={len(ctx_arrays['win_d1']):,}"
         )
 
-        # Dias úteis de 01/12/2026 até 14/12/2026
+        # Dias úteis de 01/12/2026 até 15/12/2026 (WINZ26 pré-vencimento 16/12)
         candidate_days = [
             date(2026, 12, d)
-            for d in range(1, 15)
+            for d in range(1, 16)
             if date(2026, 12, d).weekday() < 5
         ]
 

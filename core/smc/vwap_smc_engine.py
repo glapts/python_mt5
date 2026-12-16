@@ -355,6 +355,7 @@ class VwapSmcEngine:
 
         eff_sl_price = raw_sl
         eff_stop_pts = raw_stop_dist
+        eff_max_stop = self.config.effective_max_stop_pts(curr.close_time.time())
 
         if blocked_reason is not None:
             decisao = "SKIP_ZONA_PROIBIDA"
@@ -371,12 +372,12 @@ class VwapSmcEngine:
             else:
                 decisao = "SKIP_ZONA_PROIBIDA"
                 motivo = f"STOP_CURTO ({raw_stop_dist:.0f} < {self.config.min_stop_pts:.0f} pts)"
-        elif raw_stop_dist <= self.config.max_stop_pts:
+        elif raw_stop_dist <= eff_max_stop:
             decisao = "EXECUTADO_MERCADO"
-            motivo = f"CORREDOR_OK ({raw_stop_dist:.0f} pts <= {self.config.max_stop_pts:.0f} pts)"
+            motivo = f"CORREDOR_OK ({raw_stop_dist:.0f} pts <= {eff_max_stop:.0f} pts)"
         else:
             decisao = "SKIP_STOP_ESTIRADO"
-            motivo = f"STOP_ESTIRADO ({raw_stop_dist:.0f} > {self.config.max_stop_pts:.0f} pts; shadow limite 2m @ {mid_50:.0f})"
+            motivo = f"STOP_ESTIRADO ({raw_stop_dist:.0f} > {eff_max_stop:.0f} pts; shadow limite 2m @ {mid_50:.0f})"
 
         sig_id = f"F1_{setup[:4]}_{direction}_{curr.close_time.strftime('%H%M')}_{uuid.uuid4().hex[:6].upper()}"
         return VwapSmcSignal(

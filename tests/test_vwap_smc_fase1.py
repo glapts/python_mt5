@@ -1298,18 +1298,29 @@ class TestFase2AH41FeatureFlags(unittest.TestCase):
         f1 = Fase1Config()
         self.assertFalse(f1.enable_fase2a_h41)
         self.assertEqual(f1.target_pts, 175.0)
+        self.assertEqual(f1.max_stop_pts, 150.0)
+        self.assertIsNone(f1.morning_max_stop_pts)
+        self.assertEqual(f1.effective_max_stop_pts(dt_time(11, 0)), 150.0)
+        self.assertEqual(f1.effective_max_stop_pts(dt_time(14, 0)), 150.0)
         self.assertEqual(f1.entry_start_demo, dt_time(9, 3))
         self.assertTrue(f1.allow_stretched_trend_with_htf)
         self.assertFalse(f1.block_htf_fvg_60m)
         self.assertEqual(f1.trend_min_vwap_sustained_bars, 1)
 
-        # Perfil H41 aplica exatamente os 5 critérios validados nos 47 pregões reais
+        # Perfil H41 Adaptativo aplica exatamente os critérios validados nos 47 pregões reais
         f2a = Fase1Config().apply_fase2a_h41_profile(use_dedicated_telemetry=True)
         self.assertTrue(f2a.enable_vwap_smc_fase1)
         self.assertTrue(f2a.enable_fase2a_h41)
         self.assertEqual(f2a.entry_start_demo, dt_time(10, 0))
         self.assertEqual(f2a.entry_end_demo, dt_time(17, 0))
-        self.assertEqual(f2a.target_pts, 250.0)
+        self.assertEqual(f2a.target_pts, 300.0)
+        self.assertEqual(f2a.max_stop_pts, 150.0)
+        self.assertEqual(f2a.morning_max_stop_pts, 200.0)
+        self.assertEqual(f2a.morning_max_stop_until, dt_time(13, 0))
+        self.assertEqual(f2a.effective_max_stop_pts(dt_time(10, 0)), 200.0)
+        self.assertEqual(f2a.effective_max_stop_pts(dt_time(12, 59)), 200.0)
+        self.assertEqual(f2a.effective_max_stop_pts(dt_time(13, 0)), 150.0)
+        self.assertEqual(f2a.effective_max_stop_pts(dt_time(16, 30)), 150.0)
         self.assertEqual(f2a.trend_max_dist_pts, 350.0)
         self.assertFalse(f2a.allow_stretched_trend_with_htf)
         self.assertTrue(f2a.block_htf_fvg_60m)
@@ -1378,10 +1389,85 @@ class TestFase2AH41FeatureFlags(unittest.TestCase):
         self.assertEqual(sig_h41_chop[0].decisao, "SKIP_ZONA_PROIBIDA")
         self.assertIn("VWAP_CHOP_SUSTAINED", sig_h41_chop[0].motivo_decisao)
 
-        # 4. TENDENCIA_VWAP <= 350 pts (200 pts), FVG_15M (não 60M), sustained >= 10m: EXECUTA com TP +250 pts!
+        # 4. TENDENCIA_VWAP <= 350 pts (200 pts), FVG_15M (não 60M), sustained >= 10m: EXECUTA com TP +300 pts!
         sig_h41_ok = _run_trend_sell(cfg_h41, dist_below_vwap=200.0, htf_tag="FVG_15M", sustained_below=12)
         self.assertEqual(sig_h41_ok[0].decisao, "EXECUTADO_MERCADO")
-        self.assertEqual(sig_h41_ok[0].tp_pontos, 250.0)
+        self.assertEqual(sig_h41_ok[0].tp_pontos, 300.0)
+
+    def test_h41_adaptive_stop_cutoff_morning_200_vs_afternoon_150(self):
+        """
+        Valida que no H41 Adaptativo:
+          - Antes de 13:00 (ex.: fechamento 12:59), stop de 180 pts passa (`<= 200`) e 215 pts vai para `SKIP_STOP_ESTIRADO`.
+          - A partir de 13:00 (ex.: fechamento 13:00), o mesmo stop de 180 pts é barrado (`> 150`).
+          - Na Fase 1 pura (`morning_max_stop_pts=None`), 180 pts é barrado mesmo às 11:30.
+        """
+        def _run_engulf_at(cfg: Fase1Config, close_dt: datetime, raw_stop_pts: float):
+            vt = VwapIntradayTracker(min_samples_for_sigma=5, sustained_bars_required=1)
+            eng = VwapSmcEngine(symbol="WING27", config=cfg, vwap_tracker=vt, htf_service=None)
+            t0 = datetime(2026, 12, 16, 9, 1, tzinfo=TZ_BRASILIA)
+            for i in range(10):
+                vt.update_sample(175150.0 if i % 2 == 0 else 174850.0, 100.0, t0 + timedelta(seconds=i))
+
+            base_px = 174800.0  # -200 pts abaixo da VWAP (<= 350 pts)
+            base_open = close_dt - timedelta(minutes=22)
+            for i in range(20):
+                eng.on_candle_closed(_c1m(i, base_px, base_px + 20, base_px - 20, base_px + 5, vol=1000.0, base_dt=base_open), warmup_only=True)
+            # Barra 20 (anterior): bullish pequeno abaixo da VWAP
+            eng.on_candle_closed(_c1m(20, base_px, base_px + 25, base_px - 15, base_px + 20, vol=1000.0, base_dt=base_open), warmup_only=True)
+            # Barra 21 (fecha exatamente em close_dt): engolfo estrito SELL com (high - close) + 20 == raw_stop_pts
+            body_span = raw_stop_pts - cfg.stop_buffer_pts
+            c_close = base_px - 25.0
+            c_high = c_close + body_span
+            c21 = _c1m(21, base_px + 20, c_high, c_close - 5.0, c_close, vol=1600.0, base_dt=base_open)
+            self.assertEqual(c21.close_time, close_dt)
+            return eng.on_candle_closed(c21, warmup_only=False)
+
+        cfg_h41 = Fase1Config(enable_htf_confluence_filter=False).apply_fase2a_h41_profile()
+        cfg_f1 = Fase1Config(enable_htf_confluence_filter=False)
+
+        # 12:59 (< 13:00) com SL=180 pts -> EXECUTADO_MERCADO no H41 adaptativo (TP 300)
+        s_morn_ok = _run_engulf_at(cfg_h41, datetime(2026, 12, 16, 12, 59, tzinfo=TZ_BRASILIA), 180.0)
+        self.assertEqual(s_morn_ok[0].decisao, "EXECUTADO_MERCADO")
+        self.assertEqual(s_morn_ok[0].sl_pontos, 180.0)
+        self.assertEqual(s_morn_ok[0].tp_pontos, 300.0)
+        self.assertIn("<= 200", s_morn_ok[0].motivo_decisao)
+
+        # 11:30 (< 13:00) com SL=215 pts (> 200) -> SKIP_STOP_ESTIRADO no H41 adaptativo
+        s_morn_hi = _run_engulf_at(cfg_h41, datetime(2026, 12, 16, 11, 30, tzinfo=TZ_BRASILIA), 215.0)
+        self.assertEqual(s_morn_hi[0].decisao, "SKIP_STOP_ESTIRADO")
+        self.assertIn("> 200", s_morn_hi[0].motivo_decisao)
+
+        # 13:00 (>= 13:00) com SL=180 pts (> 150) -> SKIP_STOP_ESTIRADO no H41 adaptativo
+        s_aft_skip = _run_engulf_at(cfg_h41, datetime(2026, 12, 16, 13, 0, tzinfo=TZ_BRASILIA), 180.0)
+        self.assertEqual(s_aft_skip[0].decisao, "SKIP_STOP_ESTIRADO")
+        self.assertIn("> 150", s_aft_skip[0].motivo_decisao)
+
+        # Fase 1 pura às 11:30 com SL=180 pts -> SKIP_STOP_ESTIRADO (> 150)
+        s_f1_skip = _run_engulf_at(cfg_f1, datetime(2026, 12, 16, 11, 30, tzinfo=TZ_BRASILIA), 180.0)
+        self.assertEqual(s_f1_skip[0].decisao, "SKIP_STOP_ESTIRADO")
+        self.assertIn("> 150", s_f1_skip[0].motivo_decisao)
+
+    def test_from_env_parses_adaptive_morning_stop_and_disable_zero(self):
+        import os
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text("", encoding="utf-8")
+            with patch.dict(os.environ, {"ENABLE_FASE2A_H41": "true"}, clear=True):
+                cfg_on = Fase1Config.from_env(env_path=env_file)
+                self.assertEqual(cfg_on.target_pts, 300.0)
+                self.assertEqual(cfg_on.morning_max_stop_pts, 200.0)
+                self.assertEqual(cfg_on.morning_max_stop_until, dt_time(13, 0))
+
+            with patch.dict(
+                os.environ,
+                {"ENABLE_FASE2A_H41": "true", "FASE1_MORNING_MAX_STOP_PTS": "0", "FASE1_TARGET_PTS": "250"},
+                clear=True,
+            ):
+                cfg_off = Fase1Config.from_env(env_path=env_file)
+                self.assertEqual(cfg_off.target_pts, 250.0)
+                self.assertIsNone(cfg_off.morning_max_stop_pts)
 
 
 if __name__ == "__main__":

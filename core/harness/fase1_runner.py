@@ -231,6 +231,13 @@ class Fase1VwapSmcSession:
             "m1_warmed": m1_warmed,
         }
 
+    def on_pre_open_vwap_tick(self, price: float, volume: float, timestamp: datetime) -> None:
+        """Alimenta VWAP/sigma com negócios da sessão (`09:00–09:03`) sem disparar candles/sinais."""
+        if price <= 0.0 or volume <= 0.0:
+            return
+        with self._tick_lock:
+            self.vwap_tracker.update_sample(float(price), float(volume), timestamp, source="MT5_TICKS")
+
     def on_trade(self, trade: Trade) -> None:
         """Processamento rápido de tick (VWAP incremental, MFE/MAE ao vivo e Shadow 2m)."""
         if trade.price <= 0.0:
@@ -316,9 +323,10 @@ class Fase1VwapSmcSession:
                 expect_trade_outcome=False,
                 expect_shadow_outcome=expect_shadow,
             )
+            eff_max_stop = self.cfg.effective_max_stop_pts(sig.timestamp_sinal.time())
             print(
                 f"{ANSI_YELLOW}[FASE1 SKIP_STOP_ESTIRADO]{ANSI_RESET} {sig.setup} {sig.direcao} ({sig.gatilho_tipo}) | "
-                f"Stop={sig.raw_stop_dist_pts:.0f}pts > {self.cfg.max_stop_pts:.0f}pts | "
+                f"Stop={sig.raw_stop_dist_pts:.0f}pts > {eff_max_stop:.0f}pts | "
                 f"Shadow 2m @ {sig.candle_mid_50:.0f} | RTD={rtd_snap.rtd_status} (15s={rtd_snap.rtd_inst_saldo_15s:+.0f})"
             )
             return
@@ -458,10 +466,18 @@ def run_fase1_loop(
         f"TEND<={fase1_cfg.trend_max_dist_pts:.0f}pts (stretched_htf={fase1_cfg.allow_stretched_trend_with_htf}) | "
         f"Block_FVG60M={fase1_cfg.block_htf_fvg_60m} | VWAP_SUST>={fase1_cfg.trend_min_vwap_sustained_bars}m"
     )
+    if fase1_cfg.morning_max_stop_pts is not None:
+        cutoff_str = fase1_cfg.morning_max_stop_until.strftime("%H:%M")
+        stop_lbl = (
+            f"Stop {fase1_cfg.min_stop_pts:.0f}-{fase1_cfg.morning_max_stop_pts:.0f} (<{cutoff_str}) / "
+            f"{fase1_cfg.min_stop_pts:.0f}-{fase1_cfg.max_stop_pts:.0f} (>={cutoff_str}) pts"
+        )
+    else:
+        stop_lbl = f"Stop {fase1_cfg.min_stop_pts:.0f}-{fase1_cfg.max_stop_pts:.0f} pts"
     print(f"\n{ANSI_CYAN}{'=' * 88}{ANSI_RESET}")
     print(f"{ANSI_BOLD}PYTHON_MT5 — {fase_lbl}{ANSI_RESET}")
     print(f" Ativo / Modo    : {resolved_symbol} | {router.config.mode.value} | Contratos: {router.config.contracts} | Magic: {router.config.magic}")
-    print(f" Payoff / Stop   : Alvo +{fase1_cfg.target_pts:.0f} pts | Stop {fase1_cfg.min_stop_pts:.0f}-{fase1_cfg.max_stop_pts:.0f} pts (Buffer +{fase1_cfg.stop_buffer_pts:.0f} pts)")
+    print(f" Payoff / Stop   : Alvo +{fase1_cfg.target_pts:.0f} pts | {stop_lbl} (Buffer +{fase1_cfg.stop_buffer_pts:.0f} pts)")
     print(f" Filtros H41     : {h41_filters}")
     print(f" Janela Entradas : {router.config.entry_start.strftime('%H:%M')}-{router.config.entry_end.strftime('%H:%M')} BRT | NY Blackout: {'OFF' if router.config.disable_ny_blackout else 'ON'} | Max Stops: {router.config.max_daily_stops or 'OFF'}")
     print(f" Profit RTD      : {'SHADOW ON' if fase1_cfg.enable_profit_rtd_shadow else 'OFF'} | Saldo OCR Players: {'ON' if (fase1_cfg.enable_profit_rtd_shadow and fase1_cfg.enable_profit_saldo_ocr) else 'OFF'} (VETO={fase1_cfg.enable_profit_veto}, EXTENDER={fase1_cfg.enable_profit_target_extender})")
@@ -485,6 +501,7 @@ def run_fase1_loop(
         enable_polling=False,
     )
     feed.set_callbacks(on_trade=session.on_trade)
+    feed.set_pre_open_trade_callback(session.on_pre_open_vwap_tick)
     feed.set_symbol_candle_callback(session.on_m1_candle_closed)
 
     now_brt = datetime.now(TZ_BRASILIA)
